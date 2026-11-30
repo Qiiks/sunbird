@@ -50,6 +50,12 @@ interface gateway {
    subscribe-raw: func(tag: u32, name: string, filter: filter) -> result<subscription, gateway-error>;
 }
 
+/// Needs the `gateway` grant. Read-only SQL over the client's own cache, at most 10000 rows.
+interface stores {
+   /// The rows as a JSON array of objects keyed by column name. `args` bind to `?` as text.
+   sql: async func(query: string, args: list<string>) -> result<string, string>;
+}
+
 interface gateway-handler {
    use gateway.{payload};
 

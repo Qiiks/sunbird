@@ -55,6 +55,7 @@ use crate::wasm::{
          rewrite,
          settings,
          storage,
+         stores,
          tweaks,
          types::{
             self,
@@ -939,13 +940,25 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
       };
       api(method, request.path, request.body).await
    }
+
+   async fn command(
+      _accessor: &Accessor<T, Self>,
+      name: String,
+      args: String,
+   ) -> Result<String, String> {
+      off_thread("sunbird-wasm-command", move || {
+         crate::discord::command(&name, &args).map_err(|err| err.to_string())
+      })
+      .await
+      .ok_or("no thread")?
+   }
 }
 
 /// Runs the wasm request interceptors among `matched` on a request the client
 /// is about to send.
 #[must_use]
 pub fn intercept_request(matched: &[u64], method: &str, path: &str, body: &[u8]) -> RequestAction {
-   use super::bindings::exports::sunbird::plugin::discord_write_handler::RequestVerdict;
+   use crate::wasm::bindings::exports::sunbird::plugin::discord_write_handler::RequestVerdict;
    let Some(host) = wasm_host() else {
       return RequestAction::Pass;
    };
@@ -1089,6 +1102,26 @@ pub fn intercept_response(
       body = replaced.body.into_bytes();
    }
    (status, body)
+}
+
+impl stores::Host for Guest {}
+
+impl<T: Send> stores::HostWithStore<T> for HasSelf<Guest> {
+   async fn sql(
+      _accessor: &Accessor<T, Self>,
+      query: String,
+      args: Vec<String>,
+   ) -> Result<String, String> {
+      let files = crate::state().ok_or("the runtime has not started")?.files_dir();
+      off_thread("sunbird-wasm-sql", move || {
+         let rows = crate::store::database(&files)
+            .and_then(|database| crate::store::query(&database, &query, &args))
+            .map_err(|err| err.to_string())?;
+         serde_json::to_string(&rows).map_err(|err| err.to_string())
+      })
+      .await
+      .ok_or("no thread")?
+   }
 }
 
 impl http::Host for Guest {}

@@ -21,6 +21,7 @@ world base {
 
 world with-gateway {
    import gateway;
+   import stores;
    export gateway-handler;
 }
 

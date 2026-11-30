@@ -59,6 +59,9 @@ interface discord-write {
    }
 
    send: async func(request: write) -> result<response, request-error>;
+   /// Runs one of the client's own named commands, like `list_guilds`, with a JSON object of
+   /// arguments, and returns its JSON result. Desktop only. Many act as the account.
+   command: async func(name: string, args: string) -> result<string, string>;
    intercept-requests: func(tag: u32, route: route) -> interceptor;
    intercept-responses: func(tag: u32, route: route) -> interceptor;
 }
