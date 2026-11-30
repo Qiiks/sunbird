@@ -270,17 +270,9 @@ fn evaluate_accessories_in_ctx<'js>(
       return Vec::new();
    }
 
-   let id_str = message_id.to_string();
-   let Ok(arg) = Object::new(ctx.clone()) else {
+   let Ok(arg) = build_message_context(ctx, message_id, 0, true) else {
       return Vec::new();
    };
-   let _ = arg.set("messageId", id_str.as_str());
-   let _ = arg.set("channelId", Value::new_null(ctx.clone()));
-   let _ = arg.set("currentUserId", Value::new_null(ctx.clone()));
-   if let Ok(reply) = Function::new(ctx.clone(), String::new) {
-      let _ = arg.set("reply", reply);
-   }
-
    let mut out = Vec::new();
    for acc in snapshot {
       match acc.render.call::<_, Value<'_>>((arg.clone(),)).catch(ctx) {
@@ -326,13 +318,9 @@ fn evaluate_sync_only<'js>(ctx: &Ctx<'js>, message_id: u64) -> Vec<RenderedAcces
    let snapshot: Vec<DesktopAccessory<'js>> = registry.accessories.borrow().clone();
    drop(registry);
 
-   let id_str = message_id.to_string();
-   let Ok(arg) = Object::new(ctx.clone()) else {
+   let Ok(arg) = build_message_context(ctx, message_id, 0, true) else {
       return out;
    };
-   let _ = arg.set("messageId", id_str.as_str());
-   let _ = arg.set("channelId", Value::new_null(ctx.clone()));
-   let _ = arg.set("currentUserId", Value::new_null(ctx.clone()));
 
    for acc in snapshot {
       if let Ok(val) = acc.render.call::<_, Value<'_>>((arg.clone(),)).catch(ctx)
@@ -2577,7 +2565,13 @@ pub fn intercept_send_body(engine: &Engine, channel_id: &str, body: &[u8]) -> Re
 pub fn send_context<'js>(ctx: &Ctx<'js>, channel_id: &str) -> rquickjs::Result<Object<'js>> {
    let argument = Object::new(ctx.clone())?;
    argument.set("channelId", channel_id)?;
-   argument.set("currentUserId", Value::new_null(ctx.clone()))?;
+   let current = phoenix_runtime::state()
+      .and_then(|state| phoenix_runtime::store::current_user(&state.files_dir()))
+      .map(|id| id.to_string());
+   match current {
+      Some(id) => argument.set("currentUserId", id.as_str())?,
+      None => argument.set("currentUserId", Value::new_null(ctx.clone()))?,
+   }
    argument.set("reply", Function::new(ctx.clone(), String::new)?)?;
    Ok(argument)
 }
