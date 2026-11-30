@@ -45,7 +45,10 @@ use crate::{
    Setting,
    Tweak,
    UiRefusal,
-   discord::RequestAction,
+   discord::{
+      Authorization,
+      RequestAction,
+   },
    gateway::Owner,
    permissions::Links,
    wasm::{
@@ -983,6 +986,25 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
    ) -> Result<String, String> {
       off_thread("sunbird-wasm-command", move || {
          crate::discord::command(&name, &args).map_err(|err| err.to_string())
+      })
+      .await
+      .ok_or("no thread")?
+   }
+
+   async fn authorize(
+      _accessor: &Accessor<T, Self>,
+      client_id: u64,
+      redirect_uri: String,
+      scopes: Vec<String>,
+   ) -> Result<String, String> {
+      let request = Authorization {
+         client_id: client_id.to_string(),
+         redirect_uri,
+         scopes,
+         response_type: "code".to_owned(),
+      };
+      off_thread("sunbird-wasm-authorize", move || {
+         crate::discord::authorize(&request).map_err(|err| err.to_string())
       })
       .await
       .ok_or("no thread")?

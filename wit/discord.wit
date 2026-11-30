@@ -87,6 +87,7 @@ interface discord-handler {
 
 /// Needs the `discord-write` grant.
 interface discord-write {
+   use types.{snowflake};
    use discord.{interceptor, request-error, response, route};
 
    enum write-method { post, put, patch, delete }
@@ -102,6 +103,10 @@ interface discord-write {
    /// Runs one of the client's own named commands, like `list_guilds`, with a JSON object of
    /// arguments, and returns its JSON result. Desktop only. Many act as the account.
    command: async func(name: string, args: string) -> result<string, string>;
+   /// Opens Discord's own authorize screen for OAuth2 application `client-id` and returns the
+   /// redirect URL (`redirect-uri?code=...`) once the user approves, within 10 minutes. The URL
+   /// holds a credential.
+   authorize: async func(client-id: snowflake, redirect-uri: string, scopes: list<string>) -> result<string, string>;
    intercept-requests: func(tag: u32, route: route) -> interceptor;
    intercept-responses: func(tag: u32, route: route) -> interceptor;
 }
