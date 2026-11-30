@@ -16,6 +16,7 @@ use serde_json::{
 };
 use sunbird::plugin::{
    discord::{
+      Endpoint,
       Method,
       Request as DiscordRequest,
       Response,
@@ -35,22 +36,25 @@ use sunbird::plugin::{
       Level,
       write,
    },
-   settings::{
-      self,
-      Kind,
-      Spec,
-      Value as SettingValue,
-   },
    storage,
 };
 
-sunbird_sdk::plugin! {
-   plugin: GlobalBadges,
-   grants: [discord_write, http],
-   description: "Shows user badges from other Discord client mods on profiles",
-   version: "0.5.8",
-   author: "iFlex0x, wolfieeeeeeee",
-   warning: "Fetches badges from Equibadges (badges.equicord.org)",
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "showCustom",
+      title = "Badge source",
+      description = "Show where community badges came from in Badge Directory",
+      default = true
+   )]
+   show_custom: bool,
+   #[setting(
+      key = "badgeVault",
+      title = "BadgeVault badges",
+      description = "Show BadgeVault badges, which any user can make",
+      default = false
+   )]
+   badge_vault: bool,
 }
 
 const API: &str = "https://badges.equicord.org/users";
@@ -349,7 +353,7 @@ async fn refresh_users() {
 }
 
 fn badges_for(user_id: &str) -> Vec<Badge> {
-   let badge_vault = matches!(settings::get("badgeVault"), SettingValue::Switch(true));
+   let badge_vault = Options::load().badge_vault;
    STATE.with_borrow(|state| {
       let Some(entries) = state.users.get(user_id) else {
          return vec![];
@@ -394,44 +398,25 @@ impl UserRoute {
 }
 
 fn show_custom() -> bool {
-   matches!(settings::get("showCustom"), SettingValue::Switch(true))
+   Options::load().show_custom
 }
 
 struct GlobalBadges;
 
+#[sunbird_sdk::plugin(settings: Options, grants: [discord_write, http], description: "Shows user badges from other Discord client mods on profiles", version: "0.5.8", author: "iFlex0x, wolfieeeeeeee", warning: "Fetches badges from Equibadges (badges.equicord.org)")]
 impl Plugin for GlobalBadges {
    async fn init() -> Result<(), String> {
-      settings::define(&[
-         Spec {
-            key:         "showCustom".to_owned(),
-            title:       "Badge source".to_owned(),
-            description: Some(
-               "Show where community badges came from in Badge Directory".to_owned(),
-            ),
-            kind:        Kind::Switch(true),
-         },
-         Spec {
-            key:         "badgeVault".to_owned(),
-            title:       "BadgeVault badges".to_owned(),
-            description: Some("Show BadgeVault badges, which any user can make".to_owned()),
-            kind:        Kind::Switch(false),
-         },
-      ]);
       read_cache();
       if now() >= STATE.with_borrow(|state| state.refresh_at) {
          refresh_users().await;
       }
       let profile = intercept_responses(0, &Route {
          method:   Some(Method::Get),
-         prefix:   Some("/users/".to_owned()),
-         suffix:   Some("/profile".to_owned()),
-         contains: None,
+         endpoint: Endpoint::Profile,
       });
       let badges = intercept_responses(0, &Route {
          method:   Some(Method::Get),
-         prefix:   Some("/users/".to_owned()),
-         suffix:   Some("/badges".to_owned()),
-         contains: None,
+         endpoint: Endpoint::Badges,
       });
       STATE.with_borrow_mut(|state| state.hooks = Some((profile, badges)));
       Ok(())

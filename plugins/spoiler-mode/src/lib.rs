@@ -7,6 +7,7 @@ use exports::sunbird::plugin::{
 };
 use sunbird::plugin::{
    discord::{
+      Endpoint,
       Interceptor,
       Method,
       Request,
@@ -26,12 +27,6 @@ use sunbird::plugin::{
       SendHook,
       hook_send,
    },
-   settings::{
-      self,
-      Kind,
-      Spec,
-      Value as SettingValue,
-   },
    storage,
    types::{
       Icon,
@@ -50,12 +45,15 @@ use sunbird::plugin::{
    },
 };
 
-sunbird_sdk::plugin! {
-   plugin: SpoilerMode,
-   grants: [discord_write, messages],
-   description: "Adds a toggle to automatically spoiler everything you send",
-   version: "1.4.0",
-   author: "cmdr-chara",
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "enabled",
+      title = "Spoiler mode",
+      description = "Wrap outgoing messages and attachments in spoilers automatically",
+      default = false
+   )]
+   enabled: bool,
 }
 
 const KEY: &str = "enabled";
@@ -176,21 +174,11 @@ thread_local! {
 
 struct SpoilerMode;
 
+#[sunbird_sdk::plugin(settings: Options, grants: [discord_write, messages], description: "Adds a toggle to automatically spoiler everything you send", version: "1.4.0", author: "cmdr-chara")]
 impl Plugin for SpoilerMode {
    async fn init() -> Result<(), String> {
       let saved = storage::get(KEY).is_some_and(|json| json == "true");
-      settings::define(&[Spec {
-         key:         KEY.to_owned(),
-         title:       "Spoiler mode".to_owned(),
-         description: Some(
-            "Wrap outgoing messages and attachments in spoilers automatically".to_owned(),
-         ),
-         kind:        Kind::Switch(saved),
-      }]);
-      let on = match settings::get(KEY) {
-         SettingValue::Switch(on) => on,
-         _ => saved,
-      };
+      let on = Options::load().enabled || saved;
       STATE.with_borrow_mut(|state| state.on = on);
 
       let node = Node::create(0, &look(on))?;
@@ -211,9 +199,7 @@ impl Plugin for SpoilerMode {
             _send:        hook_send(0),
             _interceptor: intercept_requests(0, &Route {
                method:   Some(Method::Post),
-               prefix:   Some("/channels/".to_owned()),
-               suffix:   Some("/messages".to_owned()),
-               contains: None,
+               endpoint: Endpoint::Messages,
             }),
          });
       });
@@ -246,10 +232,8 @@ impl Plugin for SpoilerMode {
       discord_write_handler::RequestVerdict::Keep
    }
 
-   async fn setting_changed(key: String, value: SettingValue) {
-      if let (KEY, SettingValue::Switch(on)) = (key.as_str(), value) {
-         STATE.with_borrow_mut(|state| state.set(on));
-      }
+   async fn setting_changed(_key: OptionsKey, options: Options) {
+      STATE.with_borrow_mut(|state| state.set(options.enabled));
    }
 
    async fn ui_event(_tag: u32, event: ui_handler::Event, _place: Place) {

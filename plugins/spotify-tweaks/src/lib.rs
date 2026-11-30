@@ -5,12 +5,6 @@ use sunbird::plugin::{
       Level,
       write,
    },
-   settings::{
-      self,
-      Kind,
-      Spec,
-      Value,
-   },
    tweaks::{
       Held,
       Tweak,
@@ -18,136 +12,97 @@ use sunbird::plugin::{
    },
 };
 
-sunbird_sdk::plugin! {
-   plugin: SpotifyTweaks,
-   grants: [],
-   description: "Keeps Spotify playing while you talk in voice and keeps its activity while you are idle",
-   version: "0.2.0",
-   author: "spikers",
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "keepPlayingInVoice",
+      title = "No auto-pause",
+      description = "Keep Spotify playing after 30 seconds of talking in voice",
+      default = true
+   )]
+   keep_playing_in_voice:   bool,
+   #[setting(
+      key = "keepActivityWhenIdle",
+      title = "Keep activity while idle",
+      description = "Keep showing what you listen to when you go idle",
+      default = true
+   )]
+   keep_activity_when_idle: bool,
 }
 
-#[derive(Clone, Copy)]
-enum Switch {
-   KeepPlayingInVoice,
-   KeepActivityWhenIdle,
-}
+/// A tweak, held while its switch is on.
+struct Hold(Option<Held>);
 
-impl std::str::FromStr for Switch {
-   type Err = ();
-
-   fn from_str(key: &str) -> Result<Self, Self::Err> {
-      Self::ALL
-         .into_iter()
-         .find(|switch| switch.key() == key)
-         .ok_or(())
-   }
-}
-
-impl Switch {
-   const ALL: [Switch; 2] = [Self::KeepPlayingInVoice, Self::KeepActivityWhenIdle];
-
-   const fn index(self) -> usize {
-      self as usize
-   }
-
-   const fn key(self) -> &'static str {
-      match self {
-         Self::KeepPlayingInVoice => "keepPlayingInVoice",
-         Self::KeepActivityWhenIdle => "keepActivityWhenIdle",
+impl Hold {
+   fn set(&mut self, on: bool, tweak: Tweak, key: &'static str) {
+      if !on {
+         self.0 = None;
+         return;
       }
-   }
-
-   const fn title(self) -> &'static str {
-      match self {
-         Self::KeepPlayingInVoice => "No auto-pause",
-         Self::KeepActivityWhenIdle => "Keep activity while idle",
+      if self.0.is_some() {
+         return;
       }
-   }
-
-   const fn description(self) -> &'static str {
-      match self {
-         Self::KeepPlayingInVoice => "Keep Spotify playing after 30 seconds of talking in voice",
-         Self::KeepActivityWhenIdle => "Keep showing what you listen to when you go idle",
-      }
-   }
-
-   const fn tweak(self) -> Tweak {
-      match self {
-         Self::KeepPlayingInVoice => Tweak::SpotifyKeepPlayingInVoice,
-         Self::KeepActivityWhenIdle => Tweak::SpotifyKeepActivityWhenIdle,
-      }
-   }
-
-   fn spec(self) -> Spec {
-      Spec {
-         key:         self.key().to_owned(),
-         title:       self.title().to_owned(),
-         description: Some(self.description().to_owned()),
-         kind:        Kind::Switch(true),
-      }
-   }
-
-   fn hold(self) -> Result<Held, &'static str> {
-      take(self.tweak()).map_err(|err| err.name())
-   }
-}
-
-#[derive(Default)]
-struct State {
-   held: [Option<Held>; 2],
-}
-
-impl State {
-   fn sync(&mut self, switch: Switch, on: bool) {
-      let held = &mut self.held[switch.index()];
-      match (on, held.is_some()) {
-         (true, false) => {
-            match switch.hold() {
-               Ok(hold) => *held = Some(hold),
-               Err(err) => {
-                  write(
-                     Level::Warn,
-                     &format!(
-                        "{} is unavailable on this build of Phoenix: {}",
-                        switch.key(),
-                        err
-                     ),
-                  )
-               },
-            }
+      match take(tweak) {
+         Ok(held) => self.0 = Some(held),
+         Err(err) => {
+            write(
+               Level::Warn,
+               &format!(
+                  "{} is unavailable on this build of Phoenix: {}",
+                  key,
+                  err.name()
+               ),
+            )
          },
-         (false, true) => *held = None,
-         (true, true) | (false, false) => {},
       }
+   }
+}
+
+struct Tweaks {
+   keep_playing_in_voice:   Hold,
+   keep_activity_when_idle: Hold,
+}
+
+impl Tweaks {
+   fn sync(&mut self, options: &Options) {
+      self.keep_playing_in_voice.set(
+         options.keep_playing_in_voice,
+         Tweak::SpotifyKeepPlayingInVoice,
+         "keepPlayingInVoice",
+      );
+      self.keep_activity_when_idle.set(
+         options.keep_activity_when_idle,
+         Tweak::SpotifyKeepActivityWhenIdle,
+         "keepActivityWhenIdle",
+      );
    }
 }
 
 thread_local! {
-   static STATE: RefCell<State> = const { RefCell::new(State { held: [const { None }; 2] }) };
+   static TWEAKS: RefCell<Tweaks> = const {
+      RefCell::new(Tweaks {
+         keep_playing_in_voice:   Hold(None),
+         keep_activity_when_idle: Hold(None),
+      })
+   };
 }
 
 struct SpotifyTweaks;
 
+#[sunbird_sdk::plugin(
+   settings: Options,
+   grants: [],
+   description: "Keeps Spotify playing while you talk in voice and keeps its activity while you are idle",
+   version: "0.2.0",
+   author: "spikers",
+)]
 impl Plugin for SpotifyTweaks {
    async fn init() -> Result<(), String> {
-      settings::define(
-         &Switch::ALL
-            .iter()
-            .map(|switch| switch.spec())
-            .collect::<Vec<_>>(),
-      );
-      STATE.with_borrow_mut(|state| {
-         for switch in Switch::ALL {
-            let on = !matches!(settings::get(switch.key()), Value::Switch(false));
-            state.sync(switch, on);
-         }
-      });
+      TWEAKS.with_borrow_mut(|tweaks| tweaks.sync(&Options::load()));
       Ok(())
    }
 
-   async fn setting_changed(key: String, value: Value) {
-      if let (Ok(switch), Value::Switch(on)) = (key.parse(), value) {
-         STATE.with_borrow_mut(|state| state.sync(switch, on));
-      }
+   async fn setting_changed(_key: OptionsKey, options: Options) {
+      TWEAKS.with_borrow_mut(|tweaks| tweaks.sync(&options));
    }
 }

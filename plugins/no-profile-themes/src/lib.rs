@@ -4,6 +4,7 @@ use exports::sunbird::plugin::rewrite_handler;
 use serde_json::Value as Json;
 use sunbird::plugin::{
    discord::{
+      Endpoint,
       Interceptor,
       Method,
       Response,
@@ -21,21 +22,17 @@ use sunbird::plugin::{
       intercept_raw,
       set_raw_json,
    },
-   settings::{
-      self,
-      Kind,
-      Spec,
-      Value,
-   },
 };
 
-sunbird_sdk::plugin! {
-   plugin: NoProfileThemes,
-   grants: [rewrite, discord_write],
-   description: "Strips profile themes, effects, avatar decorations, and name styles",
-   version: "0.3.0",
-   author: "amaanq",
-   tags: Hook,
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "keepOwn",
+      title = "Keep my own",
+      description = "Leave your own profile theming in place",
+      default = true
+   )]
+   keep_own: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
@@ -84,10 +81,6 @@ fn snowflake_str(value: &Json) -> Option<String> {
    }
 }
 
-fn keep_own() -> bool {
-   matches!(settings::get("keepOwn"), Value::Switch(true))
-}
-
 fn strip(value: &mut Json, parent: Option<String>) {
    match value {
       Json::Array(items) => {
@@ -102,7 +95,7 @@ fn strip(value: &mut Json, parent: Option<String>) {
             .and_then(snowflake_str)
             .or_else(|| map.get("id").and_then(snowflake_str))
             .or(parent);
-         let keep = keep_own()
+         let keep = Options::load().keep_own
             && owner.is_some()
             && SELF.with(|self_id| self_id.borrow().map(|id| id.to_string())) == owner;
          let keys = map.keys().cloned().collect::<Vec<_>>();
@@ -122,14 +115,16 @@ fn strip(value: &mut Json, parent: Option<String>) {
 
 struct NoProfileThemes;
 
+#[sunbird_sdk::plugin(
+      grants: [rewrite, discord_write],
+   description: "Strips profile themes, effects, avatar decorations, and name styles",
+   version: "0.3.0",
+   author: "amaanq",
+   tags: Hook,
+   settings: Options,
+)]
 impl Plugin for NoProfileThemes {
    async fn init() -> Result<(), String> {
-      settings::define(&[Spec {
-         key:         "keepOwn".to_owned(),
-         title:       "Keep my own".to_owned(),
-         description: Some("Leave your own profile theming in place".to_owned()),
-         kind:        Kind::Switch(true),
-      }]);
       SELF.set(current_user());
       let all = Filter {
          channel: None,
@@ -147,15 +142,11 @@ impl Plugin for NoProfileThemes {
       let interceptors = vec![
          intercept_responses(Hook::Rewrite.into(), &Route {
             method:   Some(Method::Get),
-            prefix:   Some("/users/".to_owned()),
-            suffix:   Some("/profile".to_owned()),
-            contains: None,
+            endpoint: Endpoint::Profile,
          }),
          intercept_responses(Hook::Rewrite.into(), &Route {
             method:   Some(Method::Get),
-            prefix:   Some("/channels/".to_owned()),
-            suffix:   Some("/messages".to_owned()),
-            contains: None,
+            endpoint: Endpoint::Messages,
          }),
       ];
       INTERCEPTORS.set(interceptors);

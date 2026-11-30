@@ -6,6 +6,7 @@ use std::cell::{
 use exports::sunbird::plugin::discord_write_handler;
 use sunbird::plugin::{
    discord::{
+      Endpoint,
       Interceptor,
       Method,
       Request,
@@ -15,15 +16,6 @@ use sunbird::plugin::{
    entities::Body,
    host::now,
 };
-
-sunbird_sdk::plugin! {
-   plugin: AnonymiseFileNames,
-   tags: Hook,
-   grants: [discord_write],
-   description: "Randomizes filenames of new Discord cloud attachments while keeping their extensions",
-   version: "1.1.0",
-   author: "sh-ayu, amaanq",
-}
 
 #[derive(Clone, Copy, sunbird_sdk::Tag)]
 enum Hook {
@@ -118,38 +110,6 @@ fn alias_pattern(name: &str) -> bool {
       && ext_lower.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-fn channel_rest(path: &str) -> Option<(&str, &str)> {
-   let rest = path.strip_prefix("/channels/")?;
-   let (id, rest) = rest.split_once('/')?;
-   if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
-      return None;
-   }
-   Some((id, rest))
-}
-
-impl Hook {
-   fn matches(self, path: &str) -> bool {
-      let Some((_, rest)) = channel_rest(path) else {
-         return false;
-      };
-      match self {
-         Hook::Upload => rest == "attachments" || rest.starts_with("attachments?"),
-         Hook::Message => rest == "messages" || rest.starts_with("messages?"),
-         Hook::Edit => {
-            let Some(rest) = rest.strip_prefix("messages/") else {
-               return false;
-            };
-            let Some((mid, rest)) = rest.split_once(['?', '/']) else {
-               return false;
-            };
-            !mid.is_empty()
-               && mid.chars().all(|c| c.is_ascii_digit())
-               && (rest.is_empty() || rest.starts_with('?'))
-         },
-      }
-   }
-}
-
 fn anonymise_attachments(body: &Body, rng: &mut Rng) -> bool {
    let mut changed = false;
    for attachment in body.uploads() {
@@ -197,25 +157,20 @@ fn rename_message_attachments(body: &Body) -> bool {
 
 struct AnonymiseFileNames;
 
+#[sunbird_sdk::plugin(tags: Hook, grants: [discord_write], description: "Randomizes filenames of new Discord cloud attachments while keeping their extensions", version: "1.1.0", author: "sh-ayu, amaanq")]
 impl Plugin for AnonymiseFileNames {
    async fn init() -> Result<(), String> {
       let upload = intercept_requests(Hook::Upload.into(), &Route {
          method:   Some(Method::Post),
-         prefix:   Some("/channels/".to_owned()),
-         suffix:   Some("/attachments".to_owned()),
-         contains: None,
+         endpoint: Endpoint::Attachments,
       });
       let message = intercept_requests(Hook::Message.into(), &Route {
          method:   Some(Method::Post),
-         prefix:   Some("/channels/".to_owned()),
-         suffix:   Some("/messages".to_owned()),
-         contains: None,
+         endpoint: Endpoint::Messages,
       });
       let edit = intercept_requests(Hook::Edit.into(), &Route {
          method:   Some(Method::Patch),
-         prefix:   Some("/channels/".to_owned()),
-         suffix:   None,
-         contains: Some("/messages/".to_owned()),
+         endpoint: Endpoint::Message,
       });
       HOOKS.set(vec![upload, message, edit]);
       Ok(())
@@ -223,12 +178,9 @@ impl Plugin for AnonymiseFileNames {
 
    fn discord_request(
       tag: Hook,
-      request: Request,
+      _request: Request,
       body: &Body,
    ) -> discord_write_handler::RequestVerdict {
-      if !tag.matches(&request.path) {
-         return discord_write_handler::RequestVerdict::Keep;
-      }
       let mut rng = Rng::new();
       match tag {
          Hook::Upload => anonymise_attachments(body, &mut rng),

@@ -12,14 +12,6 @@ use sunbird::plugin::{
    },
 };
 
-sunbird_sdk::plugin! {
-   plugin: ViewIcons,
-   grants: [],
-   description: "Lets you copy and save avatars opened in the media viewer (Desktop)",
-   version: "1.1.0",
-   author: "acasamit",
-}
-
 // Like Vencord's ViewIcons. A profile's avatar opens in Discord's media viewer
 // without the copy and save its menu and buttons offer for an attachment.
 // The unlock gives them back for as long as the plugin is on.
@@ -30,6 +22,12 @@ thread_local! {
 
 struct ViewIcons;
 
+#[sunbird_sdk::plugin(
+   grants: [],
+   description: "Lets you copy and save avatars opened in the media viewer (Desktop)",
+   version: "1.1.0",
+   author: "acasamit",
+)]
 impl Plugin for ViewIcons {
    async fn init() -> Result<(), String> {
       match take(Tweak::SaveAvatars) {

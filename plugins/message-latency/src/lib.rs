@@ -12,20 +12,24 @@ use sunbird::plugin::{
       intercept,
       set_content,
    },
-   settings::{
-      self,
-      Kind,
-      Spec,
-      Value,
-   },
 };
 
-sunbird_sdk::plugin! {
-   plugin: MessageLatency,
-   grants: [rewrite],
-   description: "Flags messages with high send latency",
-   version: "0.2.0",
-   author: "amaanq",
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "threshold",
+      title = "Threshold",
+      description = "Seconds a message must take to get marked",
+      default = 2.0
+   )]
+   threshold: f64,
+   #[setting(
+      key = "showBots",
+      title = "Mark bots",
+      description = "Also mark messages sent by bots",
+      default = false
+   )]
+   show_bots: bool,
 }
 
 const DISCORD_EPOCH: u64 = 1_420_070_400_000;
@@ -45,22 +49,9 @@ fn digits(text: &str) -> bool {
 
 struct MessageLatency;
 
+#[sunbird_sdk::plugin(settings: Options, grants: [rewrite], description: "Flags messages with high send latency", version: "0.2.0", author: "amaanq")]
 impl Plugin for MessageLatency {
    async fn init() -> Result<(), String> {
-      settings::define(&[
-         Spec {
-            key:         "threshold".to_owned(),
-            title:       "Threshold".to_owned(),
-            description: Some("Seconds a message must take to get marked".to_owned()),
-            kind:        Kind::Number(2.0),
-         },
-         Spec {
-            key:         "showBots".to_owned(),
-            title:       "Mark bots".to_owned(),
-            description: Some("Also mark messages sent by bots".to_owned()),
-            kind:        Kind::Switch(false),
-         },
-      ]);
       let hook = intercept(0, Event::MessageCreate, Filter {
          channel: None,
          guild:   None,
@@ -71,15 +62,11 @@ impl Plugin for MessageLatency {
    }
 
    fn rewrite(_tag: u32, payload: &Payload) -> rewrite_handler::Verdict {
-      let threshold = match settings::get("threshold") {
-         Value::Number(threshold) => threshold,
-         Value::Switch(_) | Value::Text(_) | Value::None => 2.0,
-      };
-      let show_bots = matches!(settings::get("showBots"), Value::Switch(true));
+      let options = Options::load();
       let Some(message) = payload.message() else {
          return rewrite_handler::Verdict::Keep;
       };
-      if !show_bots && message.author().is_some_and(|author| author.bot()) {
+      if !options.show_bots && message.author().is_some_and(|author| author.bot()) {
          return rewrite_handler::Verdict::Keep;
       }
       let Some(id) = message.id() else {
@@ -95,7 +82,7 @@ impl Plugin for MessageLatency {
          return rewrite_handler::Verdict::Keep;
       };
       let delay = sent_at(id).saturating_sub(sent_at(nonce));
-      if delay < threshold as u64 * 1000 || delay > DAY {
+      if delay < options.threshold as u64 * 1000 || delay > DAY {
          return rewrite_handler::Verdict::Keep;
       }
       let Some(content) = payload.content() else {

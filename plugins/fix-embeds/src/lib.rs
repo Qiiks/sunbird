@@ -6,23 +6,123 @@ use sunbird::plugin::{
       SendHook,
       hook_send,
    },
-   settings::{
-      self,
-      Choice,
-      Kind,
-      Select,
-      Spec,
-      Value,
-   },
    types::Place,
 };
 
-sunbird_sdk::plugin! {
-   plugin: FixEmbeds,
-   grants: [messages],
-   description: "Rewrites X/Twitter, Instagram, TikTok, and custom links for working embeds",
-   version: "1.3.0",
-   author: "cmdr-chara",
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "twitter",
+      title = "X / Twitter",
+      description = "Rewrite x.com and twitter.com links",
+      default = true
+   )]
+   twitter:                 bool,
+   #[setting(
+      key = "twitterDomain",
+      title = "X / Twitter mirror",
+      description = "Preset replacement domain",
+      default = TwitterMirror::Fixupx
+   )]
+   twitter_domain:          TwitterMirror,
+   #[setting(
+      key = "customTwitterDomain",
+      title = "Custom X / Twitter domain",
+      description = "Overrides preset when non-empty (e.g. goyimx.com)",
+      default = ""
+   )]
+   custom_twitter_domain:   String,
+   #[setting(
+      key = "instagram",
+      title = "Instagram",
+      description = "Rewrite instagram.com links",
+      default = true
+   )]
+   instagram:               bool,
+   #[setting(
+      key = "instagramDomain",
+      title = "Instagram mirror",
+      description = "Preset replacement domain",
+      default = InstagramMirror::Kkinstagram
+   )]
+   instagram_domain:        InstagramMirror,
+   #[setting(
+      key = "customInstagramDomain",
+      title = "Custom Instagram domain",
+      description = "Overrides preset when non-empty",
+      default = ""
+   )]
+   custom_instagram_domain: String,
+   #[setting(
+      key = "tiktok",
+      title = "TikTok",
+      description = "Rewrite tiktok.com links",
+      default = true
+   )]
+   tiktok:                  bool,
+   #[setting(
+      key = "tiktokDomain",
+      title = "TikTok mirror",
+      description = "Preset replacement domain",
+      default = TiktokMirror::Tnktok
+   )]
+   tiktok_domain:           TiktokMirror,
+   #[setting(
+      key = "customTiktokDomain",
+      title = "Custom TikTok domain",
+      description = "Overrides preset when non-empty",
+      default = ""
+   )]
+   custom_tiktok_domain:    String,
+   #[setting(
+      key = "customRules",
+      title = "Custom domain rewrites",
+      description = "Comma-separated from=to pairs (e.g. reddit.com=rxddit.com, bsky.app=bskx.app)",
+      default = ""
+   )]
+   custom_rules:            String,
+}
+
+#[derive(Clone, Copy, sunbird_sdk::Choice)]
+enum TwitterMirror {
+   #[choice(value = "fixupx.com", label = "fixupx.com")]
+   Fixupx,
+   #[choice(value = "goyimx.com", label = "goyimx.com")]
+   Goyimx,
+   #[choice(value = "fxtwitter.com", label = "fxtwitter.com")]
+   Fxtwitter,
+   #[choice(value = "vxtwitter.com", label = "vxtwitter.com")]
+   VxTwitter,
+   #[choice(value = "custom", label = "custom")]
+   Custom,
+}
+
+#[derive(Clone, Copy, sunbird_sdk::Choice)]
+enum InstagramMirror {
+   #[choice(value = "kkinstagram.com", label = "kkinstagram.com")]
+   Kkinstagram,
+   #[choice(value = "kirkstagram.com", label = "kirkstagram.com")]
+   Kirkstagram,
+   #[choice(value = "eeinstagram.com", label = "eeinstagram.com")]
+   Eeinstagram,
+   #[choice(value = "vxinstagram.com", label = "vxinstagram.com")]
+   Vxinstagram,
+   #[choice(value = "instagramez.com", label = "instagramez.com")]
+   Instagramez,
+   #[choice(value = "custom", label = "custom")]
+   Custom,
+}
+
+#[derive(Clone, Copy, sunbird_sdk::Choice)]
+enum TiktokMirror {
+   #[choice(value = "tnktok.com", label = "tnktok.com")]
+   Tnktok,
+   #[choice(value = "vxtiktok.com", label = "vxtiktok.com")]
+   Vxtiktok,
+   #[choice(value = "tfxktok.com", label = "tfxktok.com")]
+   Tfxktok,
+   #[choice(value = "custom", label = "custom")]
+   Custom,
 }
 
 const TWITTER_FALLBACK: &str = "fixupx.com";
@@ -139,51 +239,36 @@ impl Rules {
    }
 }
 
-fn settings_text(key: &str) -> String {
-   match settings::get(key) {
-      Value::Text(text) => text,
-      _ => String::new(),
+fn rewrite_host(host: &Host, options: &Options, rules: &Rules) -> Option<String> {
+   if options.twitter && host.twitter() {
+      return Some(pick_domain(
+         &options.custom_twitter_domain,
+         options.twitter_domain.as_str(),
+         TWITTER_FALLBACK,
+      ));
    }
-}
-
-fn settings_text_or(key: &str, default: &str) -> String {
-   match settings::get(key) {
-      Value::Text(text) => text,
-      _ => default.to_owned(),
+   if options.instagram && host.instagram() {
+      return Some(pick_domain(
+         &options.custom_instagram_domain,
+         options.instagram_domain.as_str(),
+         INSTAGRAM_FALLBACK,
+      ));
    }
-}
-
-fn settings_switch(key: &str, default: bool) -> bool {
-   match settings::get(key) {
-      Value::Switch(on) => on,
-      _ => default,
-   }
-}
-
-fn rewrite_host(host: &Host, rules: &Rules) -> Option<String> {
-   if settings_switch("twitter", true) && host.twitter() {
-      let custom = settings_text("customTwitterDomain");
-      let preset = settings_text_or("twitterDomain", TWITTER_FALLBACK);
-      return Some(pick_domain(&custom, &preset, TWITTER_FALLBACK));
-   }
-   if settings_switch("instagram", true) && host.instagram() {
-      let custom = settings_text("customInstagramDomain");
-      let preset = settings_text_or("instagramDomain", INSTAGRAM_FALLBACK);
-      return Some(pick_domain(&custom, &preset, INSTAGRAM_FALLBACK));
-   }
-   if settings_switch("tiktok", true)
+   if options.tiktok
       && let Some(prefix) = host.tiktok_prefix()
    {
-      let custom = settings_text("customTiktokDomain");
-      let preset = settings_text_or("tiktokDomain", TIKTOK_FALLBACK);
-      let target = pick_domain(&custom, &preset, TIKTOK_FALLBACK);
+      let target = pick_domain(
+         &options.custom_tiktok_domain,
+         options.tiktok_domain.as_str(),
+         TIKTOK_FALLBACK,
+      );
       return Some(format!("{prefix}{target}"));
    }
    rules.rewrite(host)
 }
 
-fn fix_text(text: &str) -> Option<String> {
-   let rules = Rules::parse(&settings_text("customRules"));
+fn fix_text(text: &str, options: &Options) -> Option<String> {
+   let rules = Rules::parse(&options.custom_rules);
    let mut out = String::with_capacity(text.len());
    let mut rest = text;
    let mut changed = false;
@@ -214,7 +299,7 @@ fn fix_text(text: &str) -> Option<String> {
          .map(|offset| scheme_end + offset)
          .unwrap_or(url.len());
       let host = &url[scheme_end..host_end];
-      let next = rewrite_host(&Host(host), &rules);
+      let next = rewrite_host(&Host(host), options, &rules);
       let new_url = match next {
          Some(next) => url.replacen(host, &next, 1),
          None => url.to_owned(),
@@ -237,109 +322,9 @@ thread_local! {
 
 struct FixEmbeds;
 
+#[sunbird_sdk::plugin(settings: Options, grants: [messages], description: "Rewrites X/Twitter, Instagram, TikTok, and custom links for working embeds", version: "1.3.0", author: "cmdr-chara")]
 impl Plugin for FixEmbeds {
    async fn init() -> Result<(), String> {
-      let select = |options: &[&str], default: &str| {
-         Kind::Select(Select {
-            options: options
-               .iter()
-               .map(|value| {
-                  Choice {
-                     value: value.to_string(),
-                     label: value.to_string(),
-                  }
-               })
-               .collect(),
-            default: default.to_string(),
-         })
-      };
-      settings::define(&[
-         Spec {
-            key:         "twitter".to_owned(),
-            title:       "X / Twitter".to_owned(),
-            description: Some("Rewrite x.com and twitter.com links".to_owned()),
-            kind:        Kind::Switch(true),
-         },
-         Spec {
-            key:         "twitterDomain".to_owned(),
-            title:       "X / Twitter mirror".to_owned(),
-            description: Some("Preset replacement domain".to_owned()),
-            kind:        select(
-               &[
-                  "fixupx.com",
-                  "goyimx.com",
-                  "fxtwitter.com",
-                  "vxtwitter.com",
-                  "custom",
-               ],
-               "fixupx.com",
-            ),
-         },
-         Spec {
-            key:         "customTwitterDomain".to_owned(),
-            title:       "Custom X / Twitter domain".to_owned(),
-            description: Some("Overrides preset when non-empty (e.g. goyimx.com)".to_owned()),
-            kind:        Kind::Text(String::new()),
-         },
-         Spec {
-            key:         "instagram".to_owned(),
-            title:       "Instagram".to_owned(),
-            description: Some("Rewrite instagram.com links".to_owned()),
-            kind:        Kind::Switch(true),
-         },
-         Spec {
-            key:         "instagramDomain".to_owned(),
-            title:       "Instagram mirror".to_owned(),
-            description: Some("Preset replacement domain".to_owned()),
-            kind:        select(
-               &[
-                  "kkinstagram.com",
-                  "kirkstagram.com",
-                  "eeinstagram.com",
-                  "vxinstagram.com",
-                  "instagramez.com",
-                  "custom",
-               ],
-               "kkinstagram.com",
-            ),
-         },
-         Spec {
-            key:         "customInstagramDomain".to_owned(),
-            title:       "Custom Instagram domain".to_owned(),
-            description: Some("Overrides preset when non-empty".to_owned()),
-            kind:        Kind::Text(String::new()),
-         },
-         Spec {
-            key:         "tiktok".to_owned(),
-            title:       "TikTok".to_owned(),
-            description: Some("Rewrite tiktok.com links".to_owned()),
-            kind:        Kind::Switch(true),
-         },
-         Spec {
-            key:         "tiktokDomain".to_owned(),
-            title:       "TikTok mirror".to_owned(),
-            description: Some("Preset replacement domain".to_owned()),
-            kind:        select(
-               &["tnktok.com", "vxtiktok.com", "tfxktok.com", "custom"],
-               "tnktok.com",
-            ),
-         },
-         Spec {
-            key:         "customTiktokDomain".to_owned(),
-            title:       "Custom TikTok domain".to_owned(),
-            description: Some("Overrides preset when non-empty".to_owned()),
-            kind:        Kind::Text(String::new()),
-         },
-         Spec {
-            key:         "customRules".to_owned(),
-            title:       "Custom domain rewrites".to_owned(),
-            description: Some(
-               "Comma-separated from=to pairs (e.g. reddit.com=rxddit.com, bsky.app=bskx.app)"
-                  .to_owned(),
-            ),
-            kind:        Kind::Text(String::new()),
-         },
-      ]);
       HOOKS.set(Some(Hooks {
          _send: hook_send(0),
       }));
@@ -350,7 +335,8 @@ impl Plugin for FixEmbeds {
       if !text.to_ascii_lowercase().contains("http") {
          return messages_handler::Verdict::Keep;
       }
-      match fix_text(&text) {
+      let options = Options::load();
+      match fix_text(&text, &options) {
          Some(fixed) => messages_handler::Verdict::Replace(fixed),
          None => messages_handler::Verdict::Keep,
       }

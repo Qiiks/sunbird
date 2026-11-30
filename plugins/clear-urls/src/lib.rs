@@ -22,14 +22,6 @@ use sunbird::plugin::{
    types::Place,
 };
 
-sunbird_sdk::plugin! {
-   plugin: ClearUrls,
-   grants: [rewrite, messages],
-   description: "Removes tracking parameters from links you send and receive",
-   version: "0.2.0",
-   author: "amaanq",
-}
-
 const TRACKERS: [&str; 21] = [
    "ref_src",
    "ref_url",
@@ -218,6 +210,12 @@ thread_local! {
 
 struct ClearUrls;
 
+#[sunbird_sdk::plugin(
+   grants: [rewrite, messages],
+   description: "Removes tracking parameters from links you send and receive",
+   version: "0.2.0",
+   author: "amaanq",
+)]
 impl Plugin for ClearUrls {
    async fn init() -> Result<(), String> {
       let all = || {

@@ -6,6 +6,7 @@ use std::{
 use serde::Deserialize;
 use sunbird::plugin::{
    discord::{
+      Endpoint,
       Method,
       Request as DiscordRequest,
       Response,
@@ -32,20 +33,24 @@ use sunbird::plugin::{
       write,
    },
    rewrite::enqueue_update,
-   settings::{
-      self,
-      Kind,
-      Spec,
-      Value as SettingValue,
-   },
 };
 
-sunbird_sdk::plugin! {
-   plugin: Dearrow,
-   grants: [rewrite, discord_write, http],
-   description: "Replaces YouTube titles and thumbnails in embeds using DeArrow",
-   version: "0.2.1",
-   author: "amaanq",
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "titles",
+      title = "Replace titles",
+      description = "Use crowdsourced titles from DeArrow",
+      default = true
+   )]
+   titles:     bool,
+   #[setting(
+      key = "thumbnails",
+      title = "Replace thumbnails",
+      description = "Use crowdsourced thumbnails from DeArrow",
+      default = true
+   )]
+   thumbnails: bool,
 }
 
 #[derive(Deserialize)]
@@ -232,8 +237,9 @@ async fn apply(embeds: &[Embed]) -> bool {
          continue;
       };
       let replacement = lookup(&id).await;
-      let titles_on = matches!(settings::get("titles"), SettingValue::Switch(true));
-      let thumbnails_on = matches!(settings::get("thumbnails"), SettingValue::Switch(true));
+      let options = Options::load();
+      let titles_on = options.titles;
+      let thumbnails_on = options.thumbnails;
       if let Some(title) = replacement.title.as_deref()
          && titles_on
          && embed.title().as_deref() != Some(title)
@@ -265,22 +271,9 @@ async fn rebrand(message: &Message) {
 
 struct Dearrow;
 
+#[sunbird_sdk::plugin(settings: Options, grants: [rewrite, discord_write, http], description: "Replaces YouTube titles and thumbnails in embeds using DeArrow", version: "0.2.1", author: "amaanq")]
 impl Plugin for Dearrow {
    async fn init() -> Result<(), String> {
-      settings::define(&[
-         Spec {
-            key:         "titles".to_owned(),
-            title:       "Replace titles".to_owned(),
-            description: Some("Use crowdsourced titles from DeArrow".to_owned()),
-            kind:        Kind::Switch(true),
-         },
-         Spec {
-            key:         "thumbnails".to_owned(),
-            title:       "Replace thumbnails".to_owned(),
-            description: Some("Use crowdsourced thumbnails from DeArrow".to_owned()),
-            kind:        Kind::Switch(true),
-         },
-      ]);
       let all = || {
          Filter {
             channel: None,
@@ -292,9 +285,7 @@ impl Plugin for Dearrow {
       let update = sunbird::plugin::gateway::subscribe(0, Event::MessageUpdate, all())?;
       let interceptor = intercept_responses(0, &Route {
          method:   Some(Method::Get),
-         prefix:   Some("/channels/".to_owned()),
-         suffix:   Some("/messages".to_owned()),
-         contains: None,
+         endpoint: Endpoint::Messages,
       });
       HOOKS.set(Some((create, update, interceptor)));
       Ok(())

@@ -9,6 +9,7 @@ use exports::sunbird::plugin::{
 };
 use sunbird::plugin::{
    discord::{
+      Endpoint,
       Interceptor,
       Method,
       Request,
@@ -20,12 +21,6 @@ use sunbird::plugin::{
    log::{
       Level,
       write,
-   },
-   settings::{
-      self,
-      Kind,
-      Spec,
-      Value,
    },
    storage,
    types::{
@@ -44,15 +39,18 @@ use sunbird::plugin::{
    },
 };
 
-sunbird_sdk::plugin! {
-   plugin: SilentTyping,
-   grants: [discord_write],
-   description: "Prevents Discord from sending typing indicators",
-   version: "1.2.0",
-   author: "mantikafasi",
-}
-
 const KEY: &str = "enabled";
+
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "enabled",
+      title = "Silent typing",
+      description = "Keep others from seeing that you are typing",
+      default = true
+   )]
+   enabled: bool,
+}
 
 // A filled glyph filling the chat bar's 20px box, a little past Mana's 16px
 // since an outline reads lighter, or the same struck through with a gap cut
@@ -123,19 +121,16 @@ fn set(on: bool) {
 
 struct SilentTyping;
 
+#[sunbird_sdk::plugin(
+   settings: Options,
+   grants: [discord_write],
+   description: "Prevents Discord from sending typing indicators",
+   version: "1.2.0",
+   author: "mantikafasi",
+)]
 impl Plugin for SilentTyping {
    async fn init() -> Result<(), String> {
-      let saved = storage::get(KEY).is_none_or(|json| json != "false");
-      settings::define(&[Spec {
-         key:         KEY.to_owned(),
-         title:       "Silent typing".to_owned(),
-         description: Some("Keep others from seeing that you are typing".to_owned()),
-         kind:        Kind::Switch(saved),
-      }]);
-      let on = match settings::get(KEY) {
-         Value::Switch(on) => on,
-         Value::Text(_) | Value::Number(_) | Value::None => saved,
-      };
+      let on = Options::load().enabled;
       ON.set(on);
 
       // Phones have no Mana keyboard icon, so they keep the setting only.
@@ -157,9 +152,7 @@ impl Plugin for SilentTyping {
 
       TYPING.set(Some(intercept_requests(0, &Route {
          method:   Some(Method::Post),
-         prefix:   Some("/channels/".to_owned()),
-         suffix:   Some("/typing".to_owned()),
-         contains: None,
+         endpoint: Endpoint::Typing,
       })));
       Ok(())
    }
@@ -176,10 +169,8 @@ impl Plugin for SilentTyping {
       }
    }
 
-   async fn setting_changed(key: String, value: Value) {
-      if let (KEY, Value::Switch(on)) = (key.as_str(), value) {
-         set(on);
-      }
+   async fn setting_changed(_key: OptionsKey, options: Options) {
+      set(options.enabled);
    }
 
    async fn ui_event(_tag: u32, event: ui_handler::Event, _place: Place) {

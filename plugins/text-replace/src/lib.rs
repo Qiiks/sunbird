@@ -14,26 +14,24 @@ use sunbird::plugin::{
       SendHook,
       hook_send,
    },
-   settings::{
-      self,
-      Kind,
-      Spec,
-      Value,
-   },
    storage,
    types::Place,
    ui::toast,
 };
 
-sunbird_sdk::plugin! {
-   plugin: TextReplace,
-   grants: [messages],
-   description: "Rewrites your outgoing messages by find and replace rules",
-   version: "0.2.0",
-   author: "amaanq",
-}
-
 const KEY: &str = "rules";
+
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "rules",
+      title = "Rules",
+      description = "One per line, find=>replace. A find of /pattern/flags is a regex.",
+      default = "",
+      multiline
+   )]
+   rules: String,
+}
 
 fn escape_literal(text: &str) -> String {
    let mut out = String::with_capacity(text.len());
@@ -197,23 +195,16 @@ thread_local! {
 
 struct TextReplace;
 
+#[sunbird_sdk::plugin(
+   settings: Options,
+   grants: [messages],
+   description: "Rewrites your outgoing messages by find and replace rules",
+   version: "0.2.0",
+   author: "amaanq",
+)]
 impl Plugin for TextReplace {
    async fn init() -> Result<(), String> {
-      let saved = storage::get(KEY)
-         .and_then(|json| serde_json::from_str::<String>(&json).ok())
-         .unwrap_or_default();
-      settings::define(&[Spec {
-         key:         KEY.to_owned(),
-         title:       "Rules".to_owned(),
-         description: Some(
-            "One per line, find=>replace. A find of /pattern/flags is a regex.".to_owned(),
-         ),
-         kind:        Kind::Multiline(saved.clone()),
-      }]);
-      let rules = match settings::get(KEY) {
-         Value::Text(text) => text,
-         _ => saved,
-      };
+      let rules = Options::load().rules;
       RULES.set(parse(&rules));
       HOOKS.set(Some(Hooks {
          _send: hook_send(0),
@@ -237,21 +228,16 @@ impl Plugin for TextReplace {
       }
    }
 
-   async fn setting_changed(key: String, value: Value) {
-      if key == KEY {
-         let text = match value {
-            Value::Text(text) => text,
-            _ => return,
-         };
-         if let Err(err) = storage::set(KEY, &serde_json::to_string(&text).unwrap_or_default()) {
-            write(Level::Warn, &format!("saving {KEY}: {}", err.name()));
-         }
-         let rules = parse(&text);
-         let broken = rules.iter().filter(|rule| rule.is_err()).count();
-         RULES.set(rules);
-         if broken > 0 {
-            toast(&format!("{broken} rule(s) have an invalid regex"));
-         }
+   async fn setting_changed(_key: OptionsKey, options: Options) {
+      let text = options.rules;
+      if let Err(err) = storage::set(KEY, &serde_json::to_string(&text).unwrap_or_default()) {
+         write(Level::Warn, &format!("saving {KEY}: {}", err.name()));
+      }
+      let rules = parse(&text);
+      let broken = rules.iter().filter(|rule| rule.is_err()).count();
+      RULES.set(rules);
+      if broken > 0 {
+         toast(&format!("{broken} rule(s) have an invalid regex"));
       }
    }
 }

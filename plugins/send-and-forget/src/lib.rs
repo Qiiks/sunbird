@@ -12,20 +12,18 @@ use sunbird::plugin::{
    },
 };
 
-sunbird_sdk::plugin! {
-   plugin: SendAndForget,
-   grants: [],
-   description: "Stays in the current channel after forwarding a message to one channel or DM (Desktop)",
-   version: "0.2.0",
-   author: "amaanq",
-}
-
 thread_local! {
    static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
 }
 
 struct SendAndForget;
 
+#[sunbird_sdk::plugin(
+   grants: [],
+   description: "Stays in the current channel after forwarding a message to one channel or DM (Desktop)",
+   version: "0.2.0",
+   author: "amaanq",
+)]
 impl Plugin for SendAndForget {
    async fn init() -> Result<(), String> {
       match take(Tweak::StayAfterForward) {

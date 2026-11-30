@@ -6,6 +6,7 @@ use std::{
 use exports::sunbird::plugin::rewrite_handler;
 use sunbird::plugin::{
    discord::{
+      Endpoint,
       Interceptor,
       Method,
       Request,
@@ -32,22 +33,39 @@ use sunbird::plugin::{
       write,
    },
    rewrite::intercept,
-   settings::{
-      self,
-      Kind,
-      Spec,
-      Value,
-   },
    stores::sql,
 };
 
-sunbird_sdk::plugin! {
-   plugin: BlurNsfw,
-   grants: [rewrite, discord_write],
-   description: "Blurs images, videos, and GIFs in NSFW channels until clicked",
-   version: "0.3.0",
-   author: "toxin.zero",
-   tags: Hook,
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "blurImages",
+      title = "Blur images",
+      description = "Conceal images and image link previews in NSFW channels until revealed",
+      default = true
+   )]
+   blur_images:         bool,
+   #[setting(
+      key = "blurVideos",
+      title = "Blur videos",
+      description = "Conceal videos and video link previews in NSFW channels until revealed",
+      default = true
+   )]
+   blur_videos:         bool,
+   #[setting(
+      key = "blurGifs",
+      title = "Blur GIFs",
+      description = "Conceal GIF files and GIF embeds in NSFW channels until revealed",
+      default = true
+   )]
+   blur_gifs:           bool,
+   #[setting(
+      key = "ignoreOwnMessages",
+      title = "Ignore your own messages",
+      description = "Do not conceal media sent by your own account",
+      default = false
+   )]
+   ignore_own_messages: bool,
 }
 
 #[derive(Clone, Copy, sunbird_sdk::Tag)]
@@ -203,10 +221,6 @@ fn is_kind(attachment: &Attachment, kind: &str) -> bool {
    })
 }
 
-fn setting_on(key: &str) -> bool {
-   matches!(settings::get(key), Value::Switch(true))
-}
-
 fn spoiler_attachment(attachment: &Attachment) -> bool {
    let flags = attachment.flags();
    if flags & IS_SPOILER != 0 {
@@ -230,7 +244,7 @@ fn spoiler_link(message: &Message, url: &str) -> bool {
 }
 
 fn conceal(message: &Message) -> bool {
-   if setting_on("ignoreOwnMessages") {
+   if Options::load().ignore_own_messages {
       let self_id = STATE.with_borrow(|state| state.self_id);
       if let Some(self_id) = self_id
          && let Some(author) = message.author()
@@ -241,11 +255,12 @@ fn conceal(message: &Message) -> bool {
    }
    let mut changed = false;
    for attachment in message.attachments() {
+      let options = Options::load();
       let hide = if is_gif_attachment(&attachment) {
-         setting_on("blurGifs")
+         options.blur_gifs
       } else {
-         (setting_on("blurImages") && is_kind(&attachment, "image"))
-            || (setting_on("blurVideos") && is_kind(&attachment, "video"))
+         (options.blur_images && is_kind(&attachment, "image"))
+            || (options.blur_videos && is_kind(&attachment, "video"))
       };
       if hide && spoiler_attachment(&attachment) {
          changed = true;
@@ -261,14 +276,15 @@ fn conceal(message: &Message) -> bool {
          .flatten()
          .any(|media| !media_urls(&media).is_empty());
       let embed_url = embed.url().unwrap_or_default();
+      let options = Options::load();
       let hide = if is_gif_embed(&embed) {
-         setting_on("blurGifs")
+         options.blur_gifs
       } else {
-         (setting_on("blurVideos")
+         (options.blur_videos
             && (embed.kind().is_some_and(|kind| kind == "video")
                || video
                || ext_after_dot(&embed_url, &["mp4", "mov", "webm", "mkv", "m4v", "avi"])))
-            || (setting_on("blurImages") && image)
+            || (options.blur_images && image)
       };
       if hide {
          embed_links.push(embed_url);
@@ -326,41 +342,16 @@ fn cache_ids(rows: &sunbird::plugin::stores::Rows) -> Vec<u64> {
 
 struct BlurNsfw;
 
+#[sunbird_sdk::plugin(
+      grants: [rewrite, discord_write],
+   description: "Blurs images, videos, and GIFs in NSFW channels until clicked",
+   version: "0.3.0",
+   author: "toxin.zero",
+   tags: Hook,
+   settings: Options,
+)]
 impl Plugin for BlurNsfw {
    async fn init() -> Result<(), String> {
-      settings::define(&[
-         Spec {
-            key:         "blurImages".to_owned(),
-            title:       "Blur images".to_owned(),
-            description: Some(
-               "Conceal images and image link previews in NSFW channels until revealed".to_owned(),
-            ),
-            kind:        Kind::Switch(true),
-         },
-         Spec {
-            key:         "blurVideos".to_owned(),
-            title:       "Blur videos".to_owned(),
-            description: Some(
-               "Conceal videos and video link previews in NSFW channels until revealed".to_owned(),
-            ),
-            kind:        Kind::Switch(true),
-         },
-         Spec {
-            key:         "blurGifs".to_owned(),
-            title:       "Blur GIFs".to_owned(),
-            description: Some(
-               "Conceal GIF files and GIF embeds in NSFW channels until revealed".to_owned(),
-            ),
-            kind:        Kind::Switch(true),
-         },
-         Spec {
-            key:         "ignoreOwnMessages".to_owned(),
-            title:       "Ignore your own messages".to_owned(),
-            description: Some("Do not conceal media sent by your own account".to_owned()),
-            kind:        Kind::Switch(false),
-         },
-      ]);
-
       STATE.with_borrow_mut(|state| {
          state.self_id = current_user();
       });
@@ -383,39 +374,27 @@ impl Plugin for BlurNsfw {
       let responses = vec![
          intercept_responses(Hook::ChannelMessagesGet.into(), &Route {
             method:   Some(Method::Get),
-            prefix:   Some("/channels/".to_owned()),
-            suffix:   Some("/messages".to_owned()),
-            contains: None,
+            endpoint: Endpoint::Messages,
          }),
          intercept_responses(Hook::ChannelMessagesPost.into(), &Route {
             method:   Some(Method::Post),
-            prefix:   Some("/channels/".to_owned()),
-            suffix:   Some("/messages".to_owned()),
-            contains: None,
+            endpoint: Endpoint::Messages,
          }),
          intercept_responses(Hook::ChannelPinsGet.into(), &Route {
             method:   Some(Method::Get),
-            prefix:   Some("/channels/".to_owned()),
-            suffix:   Some("/pins".to_owned()),
-            contains: None,
+            endpoint: Endpoint::Pins,
          }),
          intercept_responses(Hook::ChannelMessagesSearchGet.into(), &Route {
             method:   Some(Method::Get),
-            prefix:   Some("/channels/".to_owned()),
-            suffix:   Some("/messages/search".to_owned()),
-            contains: None,
+            endpoint: Endpoint::Search,
          }),
          intercept_responses(Hook::GuildMessagesSearchGet.into(), &Route {
             method:   Some(Method::Get),
-            prefix:   Some("/guilds/".to_owned()),
-            suffix:   Some("/messages/search".to_owned()),
-            contains: None,
+            endpoint: Endpoint::Search,
          }),
          intercept_responses(Hook::MessagePatch.into(), &Route {
             method:   Some(Method::Patch),
-            prefix:   Some("/channels/".to_owned()),
-            suffix:   None,
-            contains: Some("/messages/".to_owned()),
+            endpoint: Endpoint::Message,
          }),
       ];
 

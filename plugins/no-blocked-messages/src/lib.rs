@@ -7,6 +7,7 @@ use serde_json::{
 };
 use sunbird::plugin::{
    discord::{
+      Endpoint,
       Interceptor,
       Method,
       Request,
@@ -25,22 +26,19 @@ use sunbird::plugin::{
       intercept,
       intercept_raw,
    },
-   settings::{
-      self,
-      Kind,
-      Spec,
-      Value,
-   },
    storage,
 };
 
-sunbird_sdk::plugin! {
-   plugin: NoBlockedMessages,
-   grants: [rewrite, discord_write],
-   description: "Hides messages from blocked (and optionally ignored) users completely",
-   version: "1.1.0",
-   author: "Nachtasyl",
-   tags: Hook,
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "applyToIgnored",
+      title = "Also hide ignored users",
+      description = "Hide messages from users you marked as Ignored (Discord Ignore), not only \
+                     Blocked",
+      default = true
+   )]
+   apply_to_ignored: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
@@ -85,7 +83,7 @@ impl State {
          return false;
       };
       self.blocked.iter().any(|id| id == user_id)
-         || (apply_to_ignored() && self.ignored.iter().any(|id| id == user_id))
+         || (Options::load().apply_to_ignored && self.ignored.iter().any(|id| id == user_id))
    }
 
    fn apply_relationship(&mut self, rel: &Json) {
@@ -151,10 +149,6 @@ impl State {
    }
 }
 
-fn apply_to_ignored() -> bool {
-   matches!(settings::get("applyToIgnored"), Value::Switch(true))
-}
-
 fn snowflake_str(value: &Json) -> Option<String> {
    match value {
       Json::String(id) => Some(id.clone()),
@@ -185,22 +179,6 @@ fn visible(list: &[Json]) -> Vec<Json> {
          !STATE.with(|state| state.borrow().should_hide(author_id(message).as_deref()))
       })
       .cloned()
-      .collect()
-}
-
-fn query_of(path: &str) -> Vec<(String, String)> {
-   let Some(query) = path.split('?').nth(1) else {
-      return Vec::new();
-   };
-   query
-      .split('&')
-      .filter(|pair| !pair.is_empty())
-      .map(|pair| {
-         let mut parts = pair.splitn(2, '=');
-         let key = parts.next().unwrap_or_default().to_owned();
-         let value = parts.next().unwrap_or_default().to_owned();
-         (key, value)
-      })
       .collect()
 }
 
@@ -284,17 +262,16 @@ async fn full_page(channel_path: &str, direction: &str, page: &[Json]) -> Option
 
 struct NoBlockedMessages;
 
+#[sunbird_sdk::plugin(
+      grants: [rewrite, discord_write],
+   description: "Hides messages from blocked (and optionally ignored) users completely",
+   version: "1.1.0",
+   author: "Nachtasyl",
+   tags: Hook,
+   settings: Options,
+)]
 impl Plugin for NoBlockedMessages {
    async fn init() -> Result<(), String> {
-      settings::define(&[Spec {
-         key:         "applyToIgnored".to_owned(),
-         title:       "Also hide ignored users".to_owned(),
-         description: Some(
-            "Hide messages from users you marked as Ignored (Discord Ignore), not only Blocked"
-               .to_owned(),
-         ),
-         kind:        Kind::Switch(true),
-      }]);
       STATE.with_borrow_mut(|state| state.read_cache());
       let all = Filter {
          channel: None,
@@ -323,15 +300,11 @@ impl Plugin for NoBlockedMessages {
       let interceptors = vec![
          intercept_responses(Hook::RelationshipsGet.into(), &Route {
             method:   Some(Method::Get),
-            prefix:   Some("/users/@me/relationships".to_owned()),
-            suffix:   None,
-            contains: None,
+            endpoint: Endpoint::Relationships,
          }),
          intercept_responses(Hook::MessagesGet.into(), &Route {
             method:   Some(Method::Get),
-            prefix:   Some("/channels/".to_owned()),
-            suffix:   Some("/messages".to_owned()),
-            contains: None,
+            endpoint: Endpoint::Messages,
          }),
       ];
       INTERCEPTORS.set(interceptors);
@@ -408,8 +381,8 @@ impl Plugin for NoBlockedMessages {
       if visible(&page).len() == page.len() {
          return None;
       }
-      let query = query_of(&request.path);
-      let limit = query_value(&query, "limit")
+      let query = &request.query;
+      let limit = query_value(query, "limit")
          .and_then(|value| value.parse::<usize>().ok())
          .unwrap_or(50);
       if page.len() < limit {
@@ -418,11 +391,12 @@ impl Plugin for NoBlockedMessages {
             body: json!(visible(&page)).to_string(),
          });
       }
-      if query_value(&query, "around").is_some() {
+      if query_value(query, "around").is_some() {
          return None;
       }
-      let channel_path = request.path.split('?').next().unwrap_or("").to_owned();
-      let direction = if query_value(&query, "after").is_some() {
+      let channel = request.channel?;
+      let channel_path = format!("/channels/{channel}/messages");
+      let direction = if query_value(query, "after").is_some() {
          "after"
       } else {
          "before"
