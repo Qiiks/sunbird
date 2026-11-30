@@ -314,7 +314,7 @@ fn render_requests(rx: &mpsc::Receiver<u64>) {
          rows.extend(
             phoenix_runtime::wasm_decorate(phoenix_runtime::Decoration::ServerTooltip, guild)
                .into_iter()
-               .map(|rendered| vec![RenderedAccessory::from_wasm(rendered, false).piece()]),
+               .map(|rendered| rendered.pieces.iter().map(RenderedAccessory::piece_of).collect()),
          );
          store(guild, rows, generation, Some(seen));
       }

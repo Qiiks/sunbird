@@ -267,14 +267,10 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
       .and_then(|id| phoenix_runtime::wasm_decorate_with(decorator, id))
       .map(|rendered| {
          Rendered {
-            text:  rendered.text,
-            color: rendered.color.map(i64::from),
+            text:  rendered.text(),
+            color: rendered.color().map(i64::from),
             tint:  rendered.tint.map(i64::from),
-            icons: rendered
-               .icons
-               .into_iter()
-               .filter_map(|icon| icon.uri)
-               .collect(),
+            icons: rendered.icons().filter_map(|icon| icon.uri.clone()).collect(),
          }
       });
    Some(Outcome::Text(rendered))

@@ -204,7 +204,7 @@ impl Decorations {
                         items.extend(
                            phoenix_runtime::wasm_decorate(decoration, uid)
                               .into_iter()
-                              .map(|rendered| RenderedAccessory::from_wasm(rendered, end)),
+                              .map(|rendered| RenderedAccessory::from_wasm(&rendered, end)),
                         );
                      }
                      items.sort_by_key(|a| a.priority);

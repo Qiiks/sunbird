@@ -16,6 +16,7 @@ use wasmtime::component::Resource;
 use crate::{
    Decoration,
    Glyph,
+   Piece,
    Rendered,
    WasmDecorator,
    wasm::{
@@ -169,15 +170,23 @@ pub fn render_one(decorator: u64, id: u64) -> Option<Rendered> {
          None => Ok(None),
       }
    })??;
-   let rendered = Rendered {
+   let pieces = rendered
+      .pieces
+      .into_iter()
+      .map(|piece| {
+         Piece {
+            text:  piece.text,
+            color: piece.color,
+            icons: piece.icons.into_iter().map(Glyph::from).collect(),
+         }
+      })
+      .filter(|piece| !piece.text.is_empty() || !piece.icons.is_empty())
+      .collect::<Vec<_>>();
+   (!pieces.is_empty() || rendered.tint.is_some()).then_some(Rendered {
       priority,
-      text: rendered.text,
-      color: rendered.color,
+      pieces,
       tint: rendered.tint,
-      icons: rendered.icons.into_iter().map(Glyph::from).collect(),
-   };
-   (!rendered.text.is_empty() || rendered.tint.is_some() || !rendered.icons.is_empty())
-      .then_some(rendered)
+   })
 }
 
 impl From<ui::Glyph> for Glyph {

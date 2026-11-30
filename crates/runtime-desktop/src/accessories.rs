@@ -22,6 +22,7 @@ use phoenix_hook::image::Image;
 use phoenix_runtime::{
    Decoration,
    Glyph,
+   Piece,
    Rendered,
 };
 use phoenix_sigs::locate::{
@@ -87,14 +88,23 @@ pub struct RenderedAccessory {
 
 impl RenderedAccessory {
    /// What a wasm decorator drew, with its icons registered for drawing.
-   pub fn from_wasm(rendered: Rendered, end: bool) -> Self {
+   pub fn from_wasm(rendered: &Rendered, end: bool) -> Self {
       Self {
          priority: rendered.priority,
-         text: rendered.text,
-         color: rendered.color,
+         text: rendered.text(),
+         color: rendered.color(),
          tint: rendered.tint,
-         icons: rendered.icons.iter().take(8).filter_map(icon_of).collect(),
+         icons: rendered.icons().take(8).filter_map(icon_of).collect(),
          end,
+      }
+   }
+
+   /// One piece of what a wasm decorator drew, with its icons registered.
+   pub fn piece_of(piece: &Piece) -> gpui::Piece {
+      gpui::Piece {
+         text:  piece.text.clone(),
+         color: piece.color,
+         icons: piece.icons.iter().take(8).filter_map(icon_of).collect(),
       }
    }
 
@@ -275,7 +285,7 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
                      items.extend(
                         phoenix_runtime::wasm_decorate(decoration, mid)
                            .into_iter()
-                           .map(|rendered| RenderedAccessory::from_wasm(rendered, false)),
+                           .map(|rendered| RenderedAccessory::from_wasm(&rendered, false)),
                      );
                   }
                   let non_empty = !items.is_empty();

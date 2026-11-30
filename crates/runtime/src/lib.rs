@@ -72,6 +72,7 @@ pub use platform::{
    PageKind,
    PageNode,
    PageSpec,
+   Piece,
    Space,
    TextStyle,
    Platform,

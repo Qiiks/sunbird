@@ -115,14 +115,38 @@ pub struct Glyph {
    pub uri:      Option<String>,
 }
 
-/// What one wasm decorator drew for one item. Colors are 32-bit ARGB.
+/// One run of what a wasm decorator drew. Colors are 32-bit ARGB.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+   pub text:  String,
+   pub color: Option<u32>,
+   pub icons: Vec<Glyph>,
+}
+
+/// What one wasm decorator drew for one item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rendered {
    pub priority: i32,
-   pub text:     String,
-   pub color:    Option<u32>,
+   pub pieces:   Vec<Piece>,
    pub tint:     Option<u32>,
-   pub icons:    Vec<Glyph>,
+}
+
+impl Rendered {
+   /// The pieces' text as one run, for places that draw one.
+   #[must_use]
+   pub fn text(&self) -> String {
+      self.pieces.iter().map(|piece| piece.text.as_str()).collect()
+   }
+
+   /// The first piece's color, for places that draw one run.
+   #[must_use]
+   pub fn color(&self) -> Option<u32> {
+      self.pieces.iter().find_map(|piece| piece.color)
+   }
+
+   pub fn icons(&self) -> impl Iterator<Item = &Glyph> {
+      self.pieces.iter().flat_map(|piece| &piece.icons)
+   }
 }
 
 /// A wasm plugin's decorator, as platforms see it.

@@ -113,14 +113,20 @@ interface ui {
       uri: option<string>,
    }
 
-   /// What a decorator draws for one item. `icons` show where the client draws icons (member,
-   /// author and channel decorations, server tooltips), and `text` elsewhere.
-   record rendered {
+   /// One run of a decoration. `icons` show where the client draws icons (member, author and
+   /// channel decorations, server tooltips), and `text` elsewhere.
+   record piece {
       text: string,
       color: option<argb>,
+      icons: list<glyph>,
+   }
+
+   /// What a decorator draws for one item. Server tooltips draw the pieces side by side, and
+   /// other places join them into one run.
+   record rendered {
+      pieces: list<piece>,
       /// Under a message's content, also the color of its author and text.
       tint: option<argb>,
-      icons: list<glyph>,
    }
 
    /// Where a decorator draws, and what its items' `id` names.
