@@ -69,6 +69,7 @@ pub use platform::{
    Rendered,
    Tweak,
    UiRefusal,
+   WasmDecorator,
 };
 
 #[derive(Debug, flub::Error)]
@@ -501,6 +502,19 @@ pub fn wasm_decorate(decoration: Decoration, id: u64) -> Vec<Rendered> {
    {
       let _ = (decoration, id);
       Vec::new()
+   }
+}
+
+/// What wasm decorator `decorator` draws for `id`. Blocks on its plugin, so
+/// call it off Discord's UI threads.
+#[must_use]
+pub fn wasm_decorate_with(decorator: u64, id: u64) -> Option<Rendered> {
+   #[cfg(not(target_os = "ios"))]
+   return wasm::decorations::render_one(decorator, id);
+   #[cfg(target_os = "ios")]
+   {
+      let _ = (decorator, id);
+      None
    }
 }
 

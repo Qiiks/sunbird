@@ -39,6 +39,7 @@ use crate::{
    patches::{
       ContributionId,
       Outcome,
+      decorators,
       Patches,
       Place,
       RESULTS_CAP,
@@ -366,8 +367,14 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
          message:         None,
       }
    };
-   let outcome = phoenix_runtime::engine()
-      .and_then(|engine| ui_evaluate(&engine, contribution, &place, &context));
+   let wasm = match &place {
+      Place::Message(id) => decorators::render(contribution, id),
+      _ => None,
+   };
+   let outcome = wasm.or_else(|| {
+      phoenix_runtime::engine()
+         .and_then(|engine| ui_evaluate(&engine, contribution, &place, &context))
+   });
    outcome.map_or_else(Vec::new, |outcome| {
       patches().evaluated(contribution, place, outcome)
    })
@@ -394,6 +401,9 @@ fn decorate(contribution: ContributionId, place: Place) -> Vec<Op> {
    let Some(user) = user else {
       return patches().evaluated(contribution, place, Outcome::Text(None));
    };
+   if let Some(outcome) = decorators::render(contribution, &user) {
+      return patches().evaluated(contribution, place, outcome);
+   }
    let context = UiContext {
       user_id: Some(user),
       ..UiContext::default()

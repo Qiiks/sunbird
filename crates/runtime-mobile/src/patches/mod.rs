@@ -13,6 +13,7 @@
 mod aids;
 pub mod banners;
 pub mod commands;
+pub mod decorators;
 mod emoji;
 pub mod events;
 pub mod hidden;

@@ -55,6 +55,7 @@ use phoenix_runtime::{
    Started,
    Tweak,
    UiRefusal,
+   WasmDecorator,
    discord::{
       Authorization,
       DiscordError,
@@ -354,5 +355,17 @@ impl Platform for Mobile {
 
    fn routes(&self) -> &'static str {
       debug::ROUTES
+   }
+
+   fn decorator_added(&self, decorator: &WasmDecorator) {
+      patches::decorators::added(decorator);
+   }
+
+   fn decorator_removed(&self, decorator: &WasmDecorator) {
+      patches::decorators::removed(decorator);
+   }
+
+   fn redecorate(&self, decorator: &WasmDecorator, id: Option<u64>) {
+      patches::decorators::redecorate(decorator, id);
    }
 }

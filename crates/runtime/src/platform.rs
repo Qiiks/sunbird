@@ -125,6 +125,15 @@ pub struct Rendered {
    pub icons:    Vec<Glyph>,
 }
 
+/// A wasm plugin's decorator, as platforms see it.
+#[derive(Clone, Debug)]
+pub struct WasmDecorator {
+   pub id:         u64,
+   pub plugin:     String,
+   pub decoration: Decoration,
+   pub priority:   i32,
+}
+
 /// A hold a platform handed out, which it takes back by the same value.
 #[derive(Clone, Copy, Debug)]
 pub enum Holding {
@@ -292,7 +301,11 @@ pub trait Platform: Sync {
 
    fn let_go(&self, _holding: Holding) {}
 
-   /// Forgets what wasm decorators drew at `decoration` for `id`, or for
-   /// every item, and draws it again.
-   fn redecorate(&self, _decoration: Decoration, _id: Option<u64>) {}
+   fn decorator_added(&self, _decorator: &WasmDecorator) {}
+
+   fn decorator_removed(&self, _decorator: &WasmDecorator) {}
+
+   /// Forgets what `decorator` drew for item `id`, or for every item, and
+   /// asks it again.
+   fn redecorate(&self, _decorator: &WasmDecorator, _id: Option<u64>) {}
 }

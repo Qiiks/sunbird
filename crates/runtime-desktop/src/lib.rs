@@ -83,6 +83,7 @@ use phoenix_runtime::{
    Started,
    Tweak,
    UiRefusal,
+   WasmDecorator,
    discord::{
       Authorization,
       DiscordError,
@@ -904,19 +905,32 @@ impl Platform for Desktop {
       }
    }
 
-   fn redecorate(&self, decoration: Decoration, id: Option<u64>) {
-      match decoration {
-         Decoration::MessageContent | Decoration::MessageHeader => accessories::redecorate(id),
-         Decoration::ServerTooltip => server_tooltip::redecorate(id),
-         Decoration::MemberName
-         | Decoration::AuthorName
-         | Decoration::ChannelStart
-         | Decoration::ChannelEnd => {
-            if let Some(place) = members::Place::of(decoration) {
-               place.decorations().redecorate(id);
-            }
-         },
-      }
+   fn decorator_added(&self, decorator: &WasmDecorator) {
+      redecorate(decorator.decoration, None);
+   }
+
+   fn decorator_removed(&self, decorator: &WasmDecorator) {
+      redecorate(decorator.decoration, None);
+   }
+
+   fn redecorate(&self, decorator: &WasmDecorator, id: Option<u64>) {
+      redecorate(decorator.decoration, id);
+   }
+}
+
+/// Forgets what was drawn at `decoration` for `id`, or for every item.
+fn redecorate(decoration: Decoration, id: Option<u64>) {
+   match decoration {
+      Decoration::MessageContent | Decoration::MessageHeader => accessories::redecorate(id),
+      Decoration::ServerTooltip => server_tooltip::redecorate(id),
+      Decoration::MemberName
+      | Decoration::AuthorName
+      | Decoration::ChannelStart
+      | Decoration::ChannelEnd => {
+         if let Some(place) = members::Place::of(decoration) {
+            place.decorations().redecorate(id);
+         }
+      },
    }
 }
 
