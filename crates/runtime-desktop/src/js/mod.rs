@@ -33,6 +33,10 @@ use crate::{
          DesktopMember,
       },
    },
+   looks::{
+      self,
+      Owner,
+   },
    members::Place,
    server_tooltip,
    shortcuts,
@@ -204,6 +208,5 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
 
    holds::forget(name);
    commands::unload(&registry, name);
-   fonts::unload(name);
-   themes::unload(name);
+   looks::release(&Owner::Js(name.to_owned()));
 }

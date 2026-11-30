@@ -32,6 +32,7 @@ mod holds;
 mod icons;
 mod js;
 mod located;
+mod looks;
 pub mod mana_theme;
 mod members;
 mod message;
@@ -79,6 +80,8 @@ use phoenix_runtime::{
    Error,
    Holding,
    IconSpec,
+   Look,
+   LookError,
    MountSlot,
    Notice,
    PageEvent,
@@ -87,6 +90,7 @@ use phoenix_runtime::{
    Plugin,
    ShortcutSpec,
    Started,
+   ThemeInfo,
    Tweak,
    UiRefusal,
    WasmAction,
@@ -758,6 +762,66 @@ impl Platform for Desktop {
       match holding {
          Holding::Tweak(id) | Holding::Hidden(id) => holds::release(id),
       }
+   }
+
+   fn themes(&self) -> Result<Vec<ThemeInfo>, LookError> {
+      if !gpui_theme::is_supported() {
+         return Err(LookError::NotOnThisPlatform);
+      }
+      Ok(gpui_theme::list(&looks::themes_dir())
+         .into_iter()
+         .map(|theme| {
+            ThemeInfo {
+               file:        theme.file,
+               name:        theme.name,
+               description: theme.description,
+               author:      theme.author,
+            }
+         })
+         .collect())
+   }
+
+   fn set_look(&self, id: u64, look: &Look) -> Result<(), LookError> {
+      let owner = looks::Owner::Wasm(id);
+      match look {
+         Look::ThemeFile(file) => looks::apply_file(owner, file).map_err(LookError::Failed),
+         Look::ThemeCss(css) => {
+            if !gpui_theme::is_supported() {
+               return Err(LookError::NotOnThisPlatform);
+            }
+            looks::set_css(owner, css)
+               .then_some(())
+               .ok_or_else(|| LookError::Failed("the CSS sets no supported tokens".to_owned()))
+         },
+         Look::Fonts { main, mono } => {
+            if !gpui_font::is_supported() {
+               return Err(LookError::NotOnThisPlatform);
+            }
+            looks::set_fonts(owner, main, mono);
+            Ok(())
+         },
+      }
+   }
+
+   fn drop_look(&self, id: u64) {
+      looks::release(&looks::Owner::Wasm(id));
+   }
+
+   fn open_themes_folder(&self) -> Result<(), LookError> {
+      let dir = looks::themes_dir();
+      std::thread::spawn(move || gpui_theme::open_dir(&dir));
+      Ok(())
+   }
+
+   fn font_families(&self) -> Result<Vec<String>, LookError> {
+      if !gpui_font::is_supported() {
+         return Err(LookError::NotOnThisPlatform);
+      }
+      Ok(gpui_font::families())
+   }
+
+   fn restart(&self) -> Result<(), LookError> {
+      recovery::restart().map_err(LookError::Failed)
    }
 
    fn copy(&self, text: &str) -> Result<(), UiRefusal> {

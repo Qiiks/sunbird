@@ -297,6 +297,30 @@ impl Platform for Mobile {
       }
    }
 
+   #[cfg(target_os = "android")]
+   fn import_font(&self, plugin: &str) -> Result<bool, phoenix_runtime::LookError> {
+      fonts::import(plugin).map_err(phoenix_runtime::LookError::Failed)
+   }
+
+   #[cfg(target_os = "android")]
+   fn set_face(
+      &self,
+      plugin: &str,
+      face: phoenix_runtime::Face,
+   ) -> Result<(), phoenix_runtime::LookError> {
+      let face = match face {
+         phoenix_runtime::Face::Discord => return Ok(()),
+         phoenix_runtime::Face::System => fonts::Face::System,
+         phoenix_runtime::Face::Imported => fonts::Face::Imported,
+      };
+      fonts::apply(plugin, face).map_err(phoenix_runtime::LookError::Failed)
+   }
+
+   #[cfg(target_os = "android")]
+   fn restart(&self) -> Result<(), phoenix_runtime::LookError> {
+      install::restart().map_err(phoenix_runtime::LookError::Failed)
+   }
+
    fn copy(&self, text: &str) -> Result<(), UiRefusal> {
       picker::copy(text).map_err(|err| {
          log::warn!("copy: {err}");

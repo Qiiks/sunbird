@@ -324,6 +324,38 @@ pub struct WasmAction {
    pub children:    Vec<ChoiceSpec>,
 }
 
+/// Why a theme or font change did not happen.
+#[derive(Clone, Debug)]
+pub enum LookError {
+   NotOnThisPlatform,
+   Failed(String),
+}
+
+/// A `.theme.css` or `.theme.json` file in the themes folder.
+#[derive(Clone, Debug)]
+pub struct ThemeInfo {
+   pub file:        String,
+   pub name:        String,
+   pub description: Option<String>,
+   pub author:      Option<String>,
+}
+
+/// Colors or fonts a wasm plugin sets, taken back by the id it set them with.
+#[derive(Clone, Debug)]
+pub enum Look {
+   ThemeFile(String),
+   ThemeCss(String),
+   Fonts { main: String, mono: String },
+}
+
+/// What a phone draws in place of gg sans.
+#[derive(Clone, Copy, Debug)]
+pub enum Face {
+   Discord,
+   System,
+   Imported,
+}
+
 /// A hold a platform handed out, which it takes back by the same value.
 #[derive(Clone, Copy, Debug)]
 pub enum Holding {
@@ -513,6 +545,39 @@ pub trait Platform: Sync {
    }
 
    fn let_go(&self, _holding: Holding) {}
+
+   fn themes(&self) -> Result<Vec<ThemeInfo>, LookError> {
+      Err(LookError::NotOnThisPlatform)
+   }
+
+   /// Shows `look` until [`Self::drop_look`] with the same `id`, or a newer look of its kind.
+   fn set_look(&self, _id: u64, _look: &Look) -> Result<(), LookError> {
+      Err(LookError::NotOnThisPlatform)
+   }
+
+   fn drop_look(&self, _id: u64) {}
+
+   fn open_themes_folder(&self) -> Result<(), LookError> {
+      Err(LookError::NotOnThisPlatform)
+   }
+
+   fn font_families(&self) -> Result<Vec<String>, LookError> {
+      Err(LookError::NotOnThisPlatform)
+   }
+
+   /// Asks for a font file and keeps it as plugin `plugin`'s. Blocks.
+   fn import_font(&self, _plugin: &str) -> Result<bool, LookError> {
+      Err(LookError::NotOnThisPlatform)
+   }
+
+   /// Blocks.
+   fn set_face(&self, _plugin: &str, _face: Face) -> Result<(), LookError> {
+      Err(LookError::NotOnThisPlatform)
+   }
+
+   fn restart(&self) -> Result<(), LookError> {
+      Err(LookError::NotOnThisPlatform)
+   }
 
    /// Shows a picker of `options`, or with `message` a dialog, and waits for
    /// the index picked, `None` when dismissed. Blocks, so call it off

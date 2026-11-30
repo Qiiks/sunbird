@@ -911,7 +911,7 @@ impl discord_write::Host for Guest {
 
 /// Runs `work` on a fresh thread and waits for it without blocking the
 /// guest's store.
-async fn off_thread<R: Send + 'static>(
+pub(crate) async fn off_thread<R: Send + 'static>(
    name: &str,
    work: impl FnOnce() -> R + Send + 'static,
 ) -> Option<R> {

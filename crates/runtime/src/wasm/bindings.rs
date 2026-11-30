@@ -3,6 +3,7 @@ wasmtime::component::bindgen!({
    world: "plugin",
    exports: { default: async | store },
    with: {
+      "sunbird:plugin/appearance.look": crate::wasm::appearance::Look,
       "sunbird:plugin/commands.command": crate::wasm::imports::Command,
       "sunbird:plugin/discord.interceptor": crate::wasm::imports::Interceptor,
       "sunbird:plugin/entities.attachment": crate::wasm::entities::Entity,

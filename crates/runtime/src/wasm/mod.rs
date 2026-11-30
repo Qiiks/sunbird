@@ -13,6 +13,7 @@
 //! - Grants are the WIT interfaces the component imports.
 
 pub mod actions;
+pub mod appearance;
 mod bindings;
 pub mod decorations;
 pub mod endpoint;
@@ -128,7 +129,7 @@ struct Manifest {
 }
 
 /// One interface a plugin may import, and the grant that allows it.
-const GRANTED: [(&str, Option<Permission>); 19] = [
+const GRANTED: [(&str, Option<Permission>); 20] = [
    ("types", None),
    ("entities", None),
    ("host", None),
@@ -137,6 +138,7 @@ const GRANTED: [(&str, Option<Permission>); 19] = [
    ("settings", None),
    ("ui", None),
    ("tweaks", None),
+   ("appearance", None),
    ("commands", None),
    ("regex", None),
    ("gateway", Some(Permission::Gateway)),
