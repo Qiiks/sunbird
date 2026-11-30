@@ -47,10 +47,16 @@ pub mod remote;
 pub mod store;
 pub mod traffic;
 pub mod update;
+#[cfg(not(target_os = "ios"))] pub mod wasm;
 
 pub use platform::{
+   ButtonSpec,
+   Here,
+   IconSpec,
+   MountSlot,
    Notice,
    Platform,
+   UiRefusal,
 };
 
 #[derive(Debug, flub::Error)]
@@ -107,6 +113,9 @@ pub enum Error {
       name:  String,
       error: js::SourceError,
    },
+   #[cfg(not(target_os = "ios"))]
+   #[error(transparent)]
+   Wasm(#[source] wasm::WasmError),
    #[error("{url}: the download is not UTF-8 text")]
    NotUtf8 { url: String },
    #[error(transparent)]
@@ -295,9 +304,33 @@ pub fn intercept_request(
    path: &str,
    body: &[u8],
 ) -> discord::RequestAction {
-   engine().map_or(discord::RequestAction::Pass, |engine| {
-      engine.intercept_request(matched, method, path, body)
-   })
+   #[cfg(not(target_os = "ios"))]
+   let (wasm, matched) = matched
+      .iter()
+      .partition::<Vec<u64>, _>(|id| *id & wasm::OWNED != 0);
+   let js = if matched.is_empty() {
+      discord::RequestAction::Pass
+   } else {
+      engine().map_or(discord::RequestAction::Pass, |engine| {
+         engine.intercept_request(&matched, method, path, body)
+      })
+   };
+   #[cfg(not(target_os = "ios"))]
+   if !wasm.is_empty() {
+      return match js {
+         discord::RequestAction::Drop => discord::RequestAction::Drop,
+         discord::RequestAction::Pass => {
+            wasm::imports::intercept_request(&wasm, method, path, body)
+         },
+         discord::RequestAction::Replace(body) => {
+            match wasm::imports::intercept_request(&wasm, method, path, &body) {
+               discord::RequestAction::Pass => discord::RequestAction::Replace(body),
+               other => other,
+            }
+         },
+      };
+   }
+   js
 }
 
 /// Runs matching `phoenix.discord.onResponse` hooks (sync or async) on an
@@ -311,11 +344,44 @@ pub fn intercept_response(
    body: Vec<u8>,
    done: std::sync::mpsc::Sender<(i32, Vec<u8>)>,
 ) {
-   if let Some(engine) = engine() {
+   #[cfg(not(target_os = "ios"))]
+   let (wasm, matched) = matched
+      .into_iter()
+      .partition::<Vec<u64>, _>(|id| *id & wasm::OWNED != 0);
+   #[cfg(not(target_os = "ios"))]
+   let done = if wasm.is_empty() {
+      done
+   } else {
+      let (js_done, js_result) = std::sync::mpsc::channel::<(i32, Vec<u8>)>();
+      let (method, path) = (method.clone(), path.clone());
+      let chained = std::thread::Builder::new()
+         .name("sunbird-wasm-response".to_owned())
+         .spawn(move || {
+            let Ok((status, body)) = js_result.recv() else {
+               return;
+            };
+            let _ = done.send(wasm::imports::intercept_response(
+               &wasm, &method, &path, status, body,
+            ));
+         });
+      if let Err(err) = chained {
+         log::error!("wasm response hooks skipped: {err}");
+      }
+      js_done
+   };
+   if matched.is_empty() {
+      let _ = done.send((status, body));
+   } else if let Some(engine) = engine() {
       engine.intercept_response(matched, method, path, status, body, done);
    } else {
       let _ = done.send((status, body));
    }
+}
+
+/// The wasm host when it runs plugin `name`.
+#[cfg(not(target_os = "ios"))]
+fn wasm_owner(name: &str) -> Option<&'static wasm::Host> {
+   wasm::host().filter(|host| host.owns(name))
 }
 
 /// Redraws the platform's settings pages.
@@ -334,7 +400,13 @@ pub fn toast(message: &str) {
 /// Every plugin found at start, enabled or not.
 #[must_use]
 pub fn plugins() -> Vec<PluginInfo> {
-   engine().map_or_default(|engine| engine.plugins())
+   let mut plugins = engine().map_or_default(|engine| engine.plugins());
+   #[cfg(not(target_os = "ios"))]
+   if let Some(host) = wasm::host() {
+      plugins.extend(host.plugins());
+      plugins.sort_by(|left, right| left.name.cmp(&right.name));
+   }
+   plugins
 }
 
 /// Whether the staff unlock is on.
@@ -394,6 +466,12 @@ pub fn evaluate_capture(code: &str) -> Result<String, String> {
 
 /// Turns a plugin on or off and remembers the choice across restarts.
 pub fn set_enabled(name: &str, enabled: bool) {
+   #[cfg(not(target_os = "ios"))]
+   if let Some(host) = wasm_owner(name) {
+      host.set_enabled(name, enabled);
+      save_choices();
+      return;
+   }
    if let Some(mut engine) = engine() {
       engine.set_enabled(name, enabled);
    }
@@ -401,6 +479,12 @@ pub fn set_enabled(name: &str, enabled: bool) {
 
 /// Sets one of a plugin's settings and remembers it across restarts.
 pub fn set_setting(plugin: &str, key: &str, value: Chosen) {
+   #[cfg(not(target_os = "ios"))]
+   if let Some(host) = wasm_owner(plugin) {
+      host.set_setting(plugin, key, value);
+      save_choices();
+      return;
+   }
    if let Some(engine) = engine() {
       engine.set_setting(plugin, key, value);
    }
@@ -408,8 +492,20 @@ pub fn set_setting(plugin: &str, key: &str, value: Chosen) {
 
 /// Runs a button setting's `onPress`.
 pub fn press(plugin: &str, key: &str) {
+   #[cfg(not(target_os = "ios"))]
+   if let Some(host) = wasm_owner(plugin) {
+      host.press(plugin, key);
+      return;
+   }
    if let Some(engine) = engine() {
       engine.press(plugin, key);
+   }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn save_choices() {
+   if let Some(engine) = engine() {
+      engine.save_choices();
    }
 }
 
@@ -473,6 +569,32 @@ fn add(name: String, source: String) -> Result<installer::Installed, Error> {
    Ok(installer::Installed { name, replaced })
 }
 
+/// Loads a wasm component as plugin `name` and writes it to
+/// `home/plugins/<name>.wasm`, replacing a JS plugin of the same name.
+#[cfg(not(target_os = "ios"))]
+pub fn save_wasm(name: &str, bytes: Vec<u8>) -> Result<(), Error> {
+   let state = STATE.get().ok_or(Error::NotStarted)?;
+   let host = wasm::host().ok_or(Error::Wasm(wasm::WasmError::NotStarted))?;
+   let dir = state.plugins_dir();
+   let file = dir.join(format!("{name}.wasm"));
+   let pending = dir.join(format!(".{name}.pending"));
+   std::fs::create_dir_all(&dir).map_err(io_error(&dir))?;
+   atomic_file::replace(&pending, &bytes).map_err(io_error(&pending))?;
+   if let Err(err) = host.load(name, bytes, wasm::choices(&state.choices_path(), name)) {
+      let _ = std::fs::remove_file(&pending);
+      return Err(Error::Wasm(err));
+   }
+   std::fs::rename(&pending, &file).map_err(io_error(&file))?;
+   let js = dir.join(format!("{name}.js"));
+   if js.exists() {
+      std::fs::remove_file(&js).map_err(io_error(&js))?;
+   }
+   if let Some(mut engine) = engine() {
+      engine.uninstall(name);
+   }
+   update::discard_staged(&state.home, name)
+}
+
 /// Loads `source` as the plugin's code, bundled or not, and writes it to
 /// `home/plugins/<name>.js` once it started. Code that throws while starting
 /// is not saved, and the version that ran before runs on.
@@ -526,6 +648,14 @@ pub enum Uninstalled {
 /// back the bundled plugin it replaced.
 pub fn uninstall(name: &str) -> Result<Uninstalled, Error> {
    let state = STATE.get().ok_or(Error::NotStarted)?;
+   #[cfg(not(target_os = "ios"))]
+   if let Some(host) = wasm_owner(name) {
+      let file = state.plugins_dir().join(format!("{name}.wasm"));
+      std::fs::remove_file(&file).map_err(io_error(&file))?;
+      host.unload(name);
+      update::discard_staged(&state.home, name)?;
+      return Ok(Uninstalled::Removed);
+   }
    let file = state.plugins_dir().join(format!("{name}.js"));
    std::fs::remove_file(&file).map_err(io_error(&file))?;
    update::discard_staged(&state.home, name)?;
@@ -534,6 +664,11 @@ pub fn uninstall(name: &str) -> Result<Uninstalled, Error> {
 
 /// Evaluates an enabled plugin again with its hooks cleared.
 pub fn reload(name: &str) {
+   #[cfg(not(target_os = "ios"))]
+   if let Some(host) = wasm_owner(name) {
+      host.reload(name);
+      return;
+   }
    if let Some(mut engine) = engine() {
       engine.reload(name);
    }
@@ -617,7 +752,13 @@ pub fn start_hooked(
 
    let first_run = !state.choices_path().exists();
    platform.before_plugins(&state.home);
-   let plugins = js::load_plugins(state, bundled)?;
+   #[allow(unused_mut, reason = "iOS has no wasm plugins to add")]
+   let mut plugins = js::load_plugins(state, bundled)?;
+   #[cfg(not(target_os = "ios"))]
+   match wasm::start(&state.home) {
+      Ok(host) => plugins.extend(host.load_installed(&state.plugins_dir(), &state.choices_path())),
+      Err(err) => log::error!("wasm plugins are off: {err}"),
+   }
    platform.started(first_run, &plugins);
    Ok(Started {
       target: state.image.path.clone(),

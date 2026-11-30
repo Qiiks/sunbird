@@ -1,0 +1,1480 @@
+//! The host side of every `sunbird:plugin` import, and the dispatch from the
+//! runtime's hook points into the guests that registered for them.
+//!
+//! Registrations live in process-wide lists keyed by plugin name. Each one is
+//! owned by a resource in the guest's table, whose `Drop` takes it out, so a
+//! store dropped after a trap or an unload leaves nothing behind.
+
+use std::{
+   collections::BTreeMap,
+   sync::{
+      Arc,
+      Mutex,
+      PoisonError,
+      atomic::{
+         AtomicU64,
+         Ordering,
+      },
+      mpsc,
+   },
+   time::{
+      Duration,
+      SystemTime,
+      UNIX_EPOCH,
+   },
+};
+
+use futures::channel::oneshot;
+use phoenix_sigs::registry::EventId;
+use serde_json::Value as Json;
+use wasmtime::component::{
+   Accessor,
+   HasSelf,
+   Resource,
+};
+
+use super::{
+   Guest,
+   OWNED,
+   Plugin,
+   bindings::{
+      exports::sunbird::plugin::{
+         messages_handler::Verdict as SendVerdict,
+         rewrite_handler::Verdict,
+         ui_handler::Event as UiEvent,
+      },
+      sunbird::plugin::{
+         commands,
+         discord,
+         discord_write,
+         gateway,
+         host,
+         http,
+         log as guest_log,
+         messages,
+         rewrite,
+         settings,
+         storage,
+         types::{
+            self,
+            Icon,
+            Place,
+         },
+         ui,
+      },
+   },
+   host as wasm_host,
+};
+use crate::{
+   ButtonSpec,
+   Choice,
+   Chosen,
+   Control,
+   IconSpec,
+   MountSlot,
+   Setting,
+   UiRefusal,
+   discord::{
+      RequestAction,
+      RequestFilter,
+   },
+   gateway::Owner,
+   permissions::Links,
+};
+
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+fn next_id() -> u64 {
+   OWNED | NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+   mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn snowflake(json: Option<&Json>) -> Option<u64> {
+   json?.as_str()?.parse().ok()
+}
+
+impl types::Host for Guest {}
+
+impl host::Host for Guest {
+   fn running_on(&mut self) -> types::Platform {
+      if cfg!(target_os = "android") {
+         types::Platform::Android
+      } else if cfg!(windows) {
+         types::Platform::Windows
+      } else if cfg!(target_os = "macos") {
+         types::Platform::Macos
+      } else {
+         types::Platform::Linux
+      }
+   }
+
+   fn sunbird_version(&mut self) -> String {
+      crate::update::VERSION.to_owned()
+   }
+
+   fn current_user(&mut self) -> Option<u64> {
+      crate::store::current_user(&crate::state()?.files_dir())
+   }
+
+   fn now(&mut self) -> u64 {
+      SystemTime::now()
+         .duration_since(UNIX_EPOCH)
+         .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+         })
+   }
+}
+
+impl<T: Send> host::HostWithStore<T> for HasSelf<Guest> {
+   async fn sleep(_accessor: &Accessor<T, Self>, ms: u32) {
+      let ms = ms.min(3_600_000);
+      let (tx, rx) = oneshot::channel::<()>();
+      let spawned = std::thread::Builder::new()
+         .name("sunbird-wasm-sleep".to_owned())
+         .spawn(move || {
+            std::thread::sleep(Duration::from_millis(ms.into()));
+            let _ = tx.send(());
+         });
+      if spawned.is_ok() {
+         let _ = rx.await;
+      }
+   }
+}
+
+impl guest_log::Host for Guest {
+   fn write(&mut self, level: guest_log::Level, text: String) {
+      let name = &self.plugin.name;
+      match level {
+         guest_log::Level::Debug => log::debug!("[{name}] {text}"),
+         guest_log::Level::Info => log::info!("[{name}] {text}"),
+         guest_log::Level::Warn => log::warn!("[{name}] {text}"),
+         guest_log::Level::Error => log::error!("[{name}] {text}"),
+      }
+   }
+}
+
+impl Guest {
+   fn stored(&self) -> serde_json::Map<String, Json> {
+      std::fs::read(&self.plugin.storage)
+         .ok()
+         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+         .unwrap_or_default()
+   }
+}
+
+impl storage::Host for Guest {
+   fn get(&mut self, key: String) -> Option<String> {
+      self.stored().get(&key).map(Json::to_string)
+   }
+
+   fn set(&mut self, key: String, json: String) -> Result<(), storage::StorageError> {
+      let value =
+         serde_json::from_str::<Json>(&json).map_err(|_| storage::StorageError::BadJson)?;
+      let mut stored = self.stored();
+      stored.insert(key, value);
+      self.save(&stored)
+   }
+
+   fn delete(&mut self, key: String) {
+      let mut stored = self.stored();
+      if stored.remove(&key).is_some()
+         && let Err(err) = self.save(&stored)
+      {
+         log::error!("[{}] storage: {err:?}", self.plugin.name);
+      }
+   }
+
+   fn keys(&mut self) -> Vec<String> {
+      self.stored().keys().cloned().collect()
+   }
+}
+
+impl Guest {
+   fn save(&self, stored: &serde_json::Map<String, Json>) -> Result<(), storage::StorageError> {
+      let path = &self.plugin.storage;
+      let bytes = serde_json::to_vec(stored).map_err(|_| storage::StorageError::BadJson)?;
+      if let Some(dir) = path.parent() {
+         std::fs::create_dir_all(dir).map_err(|_| storage::StorageError::Disk)?;
+      }
+      crate::atomic_file::replace(path, &bytes).map_err(|_| storage::StorageError::Disk)
+   }
+}
+
+#[must_use]
+pub fn value_of(chosen: &Chosen) -> settings::Value {
+   match chosen {
+      Chosen::Switch(on) => settings::Value::Switch(*on),
+      Chosen::Number(number) => settings::Value::Number(*number),
+      Chosen::Text(text) => settings::Value::Text(text.clone()),
+   }
+}
+
+/// The setting as the platform's settings page shows it.
+#[must_use]
+pub fn setting_of(spec: &settings::Spec, chosen: Option<&Chosen>) -> Setting {
+   let control = match (&spec.kind, chosen) {
+      (settings::Kind::Switch(_), Some(Chosen::Switch(on))) => Control::Switch(*on),
+      (settings::Kind::Switch(default), _) => Control::Switch(*default),
+      (settings::Kind::Text(_) | settings::Kind::Multiline(_), Some(Chosen::Text(text))) => {
+         Control::Text(text.clone())
+      },
+      (settings::Kind::Text(default) | settings::Kind::Multiline(default), _) => {
+         Control::Text(default.clone())
+      },
+      (settings::Kind::Secret(_), Some(Chosen::Text(text))) => Control::Secret(text.clone()),
+      (settings::Kind::Secret(default), _) => Control::Secret(default.clone()),
+      (settings::Kind::Select(select), chosen) => {
+         let chosen = match chosen {
+            Some(Chosen::Text(value))
+               if select.options.iter().any(|option| option.value == *value) =>
+            {
+               value.clone()
+            },
+            _ => select.default.clone(),
+         };
+         Control::Select {
+            options: select
+               .options
+               .iter()
+               .map(|option| {
+                  Choice {
+                     value: option.value.clone(),
+                     label: option.label.clone(),
+                  }
+               })
+               .collect(),
+            chosen,
+         }
+      },
+      (settings::Kind::Number(_), Some(Chosen::Number(number))) => Control::Number(*number),
+      (settings::Kind::Number(default), _) => Control::Number(*default),
+      (settings::Kind::Button(_), _) => Control::Button,
+   };
+   Setting {
+      key: spec.key.clone(),
+      title: spec.title.clone(),
+      description: spec.description.clone(),
+      control,
+      multiline: matches!(spec.kind, settings::Kind::Multiline(_)),
+   }
+}
+
+impl settings::Host for Guest {
+   fn define(&mut self, specs: Vec<settings::Spec>) {
+      *lock(&self.plugin.specs) = specs;
+      crate::refresh_settings();
+   }
+
+   fn get(&mut self, key: String) -> settings::Value {
+      let Some(spec) = lock(&self.plugin.specs)
+         .iter()
+         .find(|spec| spec.key == key)
+         .cloned()
+      else {
+         return settings::Value::None;
+      };
+      let chosen = lock(&self.plugin.chosen).get(&key).cloned();
+      match setting_of(&spec, chosen.as_ref()).control {
+         Control::Switch(on) => settings::Value::Switch(on),
+         Control::Text(text) | Control::Secret(text) => settings::Value::Text(text),
+         Control::Select { chosen, .. } => settings::Value::Text(chosen),
+         Control::Number(number) => settings::Value::Number(number),
+         Control::Button => settings::Value::None,
+      }
+   }
+}
+
+/// A gateway registration, either side of Discord's handler.
+struct Hook {
+   id:      u64,
+   plugin:  String,
+   tag:     u32,
+   event:   EventId,
+   filter:  gateway::Filter,
+   rewrite: bool,
+}
+
+static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
+
+pub struct Subscription {
+   id:    u64,
+   event: EventId,
+}
+
+impl Drop for Subscription {
+   fn drop(&mut self) {
+      let mut hooks = lock(&HOOKS);
+      hooks.retain(|hook| hook.id != self.id);
+      if !hooks.iter().any(|hook| hook.event == self.event) {
+         crate::gateway::uninstall(self.event, Owner::Wasm);
+      }
+   }
+}
+
+const fn dispatch_name(event: gateway::Event) -> &'static str {
+   match event {
+      gateway::Event::Ready => "READY",
+      gateway::Event::UserUpdate => "USER_UPDATE",
+      gateway::Event::MessageCreate => "MESSAGE_CREATE",
+      gateway::Event::MessageUpdate => "MESSAGE_UPDATE",
+      gateway::Event::MessageDelete => "MESSAGE_DELETE",
+      gateway::Event::MessageDeleteBulk => "MESSAGE_DELETE_BULK",
+      gateway::Event::GuildCreate => "GUILD_CREATE",
+      gateway::Event::GuildEmojisUpdate => "GUILD_EMOJIS_UPDATE",
+   }
+}
+
+fn typed_event(name: &str) -> Option<gateway::Event> {
+   [
+      gateway::Event::Ready,
+      gateway::Event::UserUpdate,
+      gateway::Event::MessageCreate,
+      gateway::Event::MessageUpdate,
+      gateway::Event::MessageDelete,
+      gateway::Event::MessageDeleteBulk,
+      gateway::Event::GuildCreate,
+      gateway::Event::GuildEmojisUpdate,
+   ]
+   .into_iter()
+   .find(|event| dispatch_name(*event) == name)
+}
+
+impl Guest {
+   fn hook(
+      &mut self,
+      tag: u32,
+      name: &str,
+      filter: gateway::Filter,
+      rewrite: bool,
+   ) -> Result<Resource<Subscription>, gateway::GatewayError> {
+      let event = crate::gateway::event(name).ok_or(gateway::GatewayError::NotInThisBuild)?;
+      let id = next_id();
+      lock(&HOOKS).push(Hook {
+         id,
+         plugin: self.plugin.name.clone(),
+         tag,
+         event,
+         filter,
+         rewrite,
+      });
+      crate::gateway::install(event, Owner::Wasm);
+      self
+         .table
+         .push(Subscription { id, event })
+         .map_err(|_| gateway::GatewayError::NotInThisBuild)
+   }
+}
+
+impl gateway::Host for Guest {
+   fn subscribe(
+      &mut self,
+      tag: u32,
+      event: gateway::Event,
+      filter: gateway::Filter,
+   ) -> Result<Resource<Subscription>, gateway::GatewayError> {
+      self.hook(tag, dispatch_name(event), filter, false)
+   }
+
+   fn subscribe_raw(
+      &mut self,
+      tag: u32,
+      name: String,
+      filter: gateway::Filter,
+   ) -> Result<Resource<Subscription>, gateway::GatewayError> {
+      self.hook(tag, &name, filter, false)
+   }
+}
+
+impl gateway::HostSubscription for Guest {
+   fn drop(&mut self, subscription: Resource<Subscription>) -> wasmtime::Result<()> {
+      self.table.delete(subscription)?;
+      Ok(())
+   }
+}
+
+impl rewrite::Host for Guest {
+   fn intercept(
+      &mut self,
+      tag: u32,
+      event: gateway::Event,
+      filter: gateway::Filter,
+   ) -> Result<Resource<Subscription>, gateway::GatewayError> {
+      self.hook(tag, dispatch_name(event), filter, true)
+   }
+
+   fn intercept_raw(
+      &mut self,
+      tag: u32,
+      name: String,
+      filter: gateway::Filter,
+   ) -> Result<Resource<Subscription>, gateway::GatewayError> {
+      self.hook(tag, &name, filter, true)
+   }
+
+   fn set_content(
+      &mut self,
+      payload: Resource<Payload>,
+      text: String,
+   ) -> Result<(), gateway::GatewayError> {
+      let payload = self
+         .table
+         .get(&payload)
+         .map_err(|_| gateway::GatewayError::TooLate)?;
+      if !payload.rewritable {
+         return Err(gateway::GatewayError::TooLate);
+      }
+      let mut event = lock(&payload.event);
+      let Some(object) = event.parsed.as_object_mut() else {
+         return Err(gateway::GatewayError::BadJson);
+      };
+      object.insert("content".to_owned(), Json::String(text));
+      event.changed = true;
+      drop(event);
+      Ok(())
+   }
+
+   fn set_raw_json(
+      &mut self,
+      payload: Resource<Payload>,
+      json: String,
+   ) -> Result<(), gateway::GatewayError> {
+      let parsed =
+         serde_json::from_str::<Json>(&json).map_err(|_| gateway::GatewayError::BadJson)?;
+      let payload = self
+         .table
+         .get(&payload)
+         .map_err(|_| gateway::GatewayError::TooLate)?;
+      if !payload.rewritable {
+         return Err(gateway::GatewayError::TooLate);
+      }
+      let mut event = lock(&payload.event);
+      event.parsed = parsed;
+      event.changed = true;
+      drop(event);
+      Ok(())
+   }
+
+   fn enqueue(&mut self, event: gateway::Event, json: String) -> Result<(), gateway::GatewayError> {
+      let id = crate::gateway::event(dispatch_name(event))
+         .ok_or(gateway::GatewayError::NotInThisBuild)?;
+      serde_json::from_str::<Json>(&json).map_err(|_| gateway::GatewayError::BadJson)?;
+      let links = Links::scan(&json);
+      if self.plugin.permissions.foreign(&links, |_| false).is_some() {
+         return Err(gateway::GatewayError::Refused);
+      }
+      crate::gateway::enqueue(id, json);
+      Ok(())
+   }
+}
+
+/// One event as the guests see it, parsed once and shared down the chain.
+struct Current {
+   parsed:  Json,
+   changed: bool,
+}
+
+pub struct Payload {
+   event:      Arc<Mutex<Current>>,
+   typed:      Option<gateway::Event>,
+   rewritable: bool,
+}
+
+impl gateway::HostPayload for Guest {
+   fn event(&mut self, payload: Resource<Payload>) -> Option<gateway::Event> {
+      self.table.get(&payload).ok()?.typed
+   }
+
+   fn id(&mut self, payload: Resource<Payload>) -> Option<u64> {
+      self.field(&payload, |json| snowflake(json.get("id")))
+   }
+
+   fn channel(&mut self, payload: Resource<Payload>) -> Option<u64> {
+      self.field(&payload, |json| snowflake(json.get("channel_id")))
+   }
+
+   fn guild(&mut self, payload: Resource<Payload>) -> Option<u64> {
+      self.field(&payload, |json| snowflake(json.get("guild_id")))
+   }
+
+   fn author(&mut self, payload: Resource<Payload>) -> Option<u64> {
+      self.field(&payload, |json| snowflake(json.get("author")?.get("id")))
+   }
+
+   fn content(&mut self, payload: Resource<Payload>) -> Option<String> {
+      self.field(&payload, |json| {
+         json.get("content")?.as_str().map(str::to_owned)
+      })
+   }
+
+   fn raw_json(&mut self, payload: Resource<Payload>) -> String {
+      self
+         .field(&payload, |json| Some(json.to_string()))
+         .unwrap_or_default()
+   }
+
+   fn drop(&mut self, payload: Resource<Payload>) -> wasmtime::Result<()> {
+      self.table.delete(payload)?;
+      Ok(())
+   }
+}
+
+impl Guest {
+   fn field<R>(
+      &self,
+      payload: &Resource<Payload>,
+      read: impl FnOnce(&Json) -> Option<R>,
+   ) -> Option<R> {
+      let payload = self.table.get(payload).ok()?;
+      read(&lock(&payload.event).parsed)
+   }
+}
+
+fn matches(filter: &gateway::Filter, json: &Json) -> bool {
+   let wants = |want: Option<u64>, got: Option<u64>| want.is_none_or(|want| Some(want) == got);
+   wants(filter.channel, snowflake(json.get("channel_id")))
+      && wants(filter.guild, snowflake(json.get("guild_id")))
+      && wants(
+         filter.author,
+         snowflake(json.get("author").and_then(|author| author.get("id"))),
+      )
+}
+
+/// The registrations for `event` on one side of the handler, by plugin.
+fn hooks_for(event: EventId, rewrite: bool, json: &Json) -> Vec<(String, u32)> {
+   lock(&HOOKS)
+      .iter()
+      .filter(|hook| hook.event == event && hook.rewrite == rewrite && matches(&hook.filter, json))
+      .map(|hook| (hook.plugin.clone(), hook.tag))
+      .collect()
+}
+
+pub fn before(event: EventId, name: &str, json: &mut String) -> bool {
+   let Some(host) = wasm_host() else {
+      return false;
+   };
+   let Ok(parsed) = serde_json::from_str::<Json>(json) else {
+      return false;
+   };
+   let hooks = hooks_for(event, true, &parsed);
+   if hooks.is_empty() {
+      return false;
+   }
+   let current = Arc::new(Mutex::new(Current {
+      parsed,
+      changed: false,
+   }));
+   let typed = typed_event(name);
+   for (plugin_name, tag) in hooks {
+      let Some(plugin) = host.plugin(&plugin_name) else {
+         continue;
+      };
+      let before = lock(&current).parsed.clone();
+      let verdict = host.blocking(&plugin, async |accessor, exports| {
+         let Some(handler) = exports.rewrite.as_ref() else {
+            return Ok(Verdict::Keep);
+         };
+         let payload = accessor.with(|mut access| {
+            access.get().table.push(Payload {
+               event: Arc::clone(&current),
+               typed,
+               rewritable: true,
+            })
+         })?;
+         let borrowed = Resource::new_borrow(payload.rep());
+         let verdict = handler.call_on_event(accessor, tag, borrowed).await;
+         accessor.with(|mut access| access.get().table.delete(payload))?;
+         verdict
+      });
+      match verdict {
+         Some(Verdict::Drop) => return true,
+         Some(Verdict::Keep) => {},
+         None => {
+            lock(&current).parsed = before;
+            continue;
+         },
+      }
+      let mut shared = lock(&current);
+      if shared.changed && refused(&plugin, &before, &shared.parsed) {
+         shared.parsed = before;
+      }
+   }
+   let shared = lock(&current);
+   if shared.changed {
+      *json = shared.parsed.to_string();
+   }
+   false
+}
+
+/// Whether `after` points Discord at a host the plugin has no grant for.
+fn refused(plugin: &Plugin, before: &Json, after: &Json) -> bool {
+   let (before, after) = (
+      Links::scan(&before.to_string()),
+      Links::scan(&after.to_string()),
+   );
+   let Some(host) = plugin.shared.permissions.added(&before, &after, |_| false) else {
+      return false;
+   };
+   log::warn!("[{}] dropped a rewrite adding {host:?}", plugin.shared.name);
+   true
+}
+
+pub fn after(event: EventId, name: &str, json: &str) {
+   let Some(host) = wasm_host() else {
+      return;
+   };
+   let Ok(parsed) = serde_json::from_str::<Json>(json) else {
+      return;
+   };
+   let hooks = hooks_for(event, false, &parsed);
+   if hooks.is_empty() {
+      return;
+   }
+   let current = Arc::new(Mutex::new(Current {
+      parsed,
+      changed: false,
+   }));
+   let typed = typed_event(name);
+   for (plugin_name, tag) in hooks {
+      let Some(plugin) = host.plugin(&plugin_name) else {
+         continue;
+      };
+      let current = Arc::clone(&current);
+      plugin.run(Box::new(move |accessor, exports| {
+         Box::pin(async move {
+            let Some(handler) = exports.gateway.as_ref() else {
+               return Ok(());
+            };
+            let payload = accessor.with(|mut access| {
+               access.get().table.push(Payload {
+                  event: current,
+                  typed,
+                  rewritable: false,
+               })
+            })?;
+            let borrowed = Resource::new_borrow(payload.rep());
+            let outcome = handler.call_on_event(accessor, tag, borrowed).await;
+            accessor.with(|mut access| access.get().table.delete(payload))?;
+            outcome
+         })
+      }));
+   }
+}
+
+struct Outgoing {
+   id:     u64,
+   plugin: String,
+   tag:    u32,
+}
+
+static SENDS: Mutex<Vec<Outgoing>> = Mutex::new(Vec::new());
+
+pub struct SendHook {
+   id: u64,
+}
+
+impl Drop for SendHook {
+   fn drop(&mut self) {
+      lock(&SENDS).retain(|send| send.id != self.id);
+   }
+}
+
+impl messages::Host for Guest {
+   fn hook_send(&mut self, tag: u32) -> Resource<SendHook> {
+      let id = next_id();
+      lock(&SENDS).push(Outgoing {
+         id,
+         plugin: self.plugin.name.clone(),
+         tag,
+      });
+      self
+         .table
+         .push(SendHook { id })
+         .expect("a fresh table entry fits")
+   }
+}
+
+impl messages::HostSendHook for Guest {
+   fn drop(&mut self, hook: Resource<SendHook>) -> wasmtime::Result<()> {
+      self.table.delete(hook)?;
+      Ok(())
+   }
+}
+
+/// What the send interceptors made of a message.
+pub enum Sent {
+   Keep,
+   Drop,
+   Replace(String),
+}
+
+/// Whether any wasm plugin intercepts sends.
+#[must_use]
+pub fn intercepts_sends() -> bool {
+   !lock(&SENDS).is_empty()
+}
+
+#[must_use]
+pub fn on_send(text: &str, channel: Option<&str>) -> Sent {
+   let Some(host) = wasm_host() else {
+      return Sent::Keep;
+   };
+   let sends = lock(&SENDS)
+      .iter()
+      .map(|send| (send.plugin.clone(), send.tag))
+      .collect::<Vec<_>>();
+   let place = Place {
+      channel: channel.and_then(|channel| channel.parse().ok()),
+      guild:   None,
+   };
+   let mut current = text.to_owned();
+   let mut changed = false;
+   for (plugin_name, tag) in sends {
+      let Some(plugin) = host.plugin(&plugin_name) else {
+         continue;
+      };
+      let input = current.clone();
+      let verdict = host.blocking(&plugin, async |accessor, exports| {
+         let Some(handler) = exports.messages.as_ref() else {
+            return Ok(SendVerdict::Keep);
+         };
+         handler.call_on_send(accessor, tag, input, place).await
+      });
+      match verdict {
+         Some(SendVerdict::Drop) => return Sent::Drop,
+         Some(SendVerdict::Replace(text)) => {
+            let (before, after) = (Links::scan(&current), Links::scan(&text));
+            if let Some(host) = plugin.shared.permissions.added(&before, &after, |_| false) {
+               log::warn!("[{plugin_name}] dropped a send rewrite adding {host:?}");
+               continue;
+            }
+            current = text;
+            changed = true;
+         },
+         Some(SendVerdict::Keep) | None => {},
+      }
+   }
+   if changed {
+      Sent::Replace(current)
+   } else {
+      Sent::Keep
+   }
+}
+
+/// Paths whose bodies carry passwords, MFA codes and tokens.
+fn private(path: &str) -> bool {
+   ["/auth/", "/oauth2/"]
+      .iter()
+      .any(|prefix| path.starts_with(prefix))
+}
+
+struct Watch {
+   id:     u64,
+   plugin: String,
+   tag:    u32,
+   writes: bool,
+}
+
+static WATCHES: Mutex<Vec<Watch>> = Mutex::new(Vec::new());
+
+pub struct Interceptor {
+   id:       u64,
+   requests: bool,
+}
+
+impl Drop for Interceptor {
+   fn drop(&mut self) {
+      lock(&WATCHES).retain(|watch| watch.id != self.id);
+      if self.requests {
+         crate::discord::remove_request_hook(self.id);
+      } else {
+         crate::discord::remove_response_hook(self.id);
+      }
+   }
+}
+
+fn filter_of(route: &discord::Route) -> RequestFilter {
+   RequestFilter {
+      method:        route.method.map(|method| method_name(method).to_owned()),
+      path_prefix:   route.prefix.clone(),
+      path_suffix:   route.suffix.clone(),
+      path_includes: route.contains.clone(),
+   }
+}
+
+const fn method_name(method: discord::Method) -> &'static str {
+   match method {
+      discord::Method::Get => "GET",
+      discord::Method::Post => "POST",
+      discord::Method::Put => "PUT",
+      discord::Method::Patch => "PATCH",
+      discord::Method::Delete => "DELETE",
+   }
+}
+
+fn method_of(name: &str) -> Option<discord::Method> {
+   match name.to_ascii_uppercase().as_str() {
+      "GET" => Some(discord::Method::Get),
+      "POST" => Some(discord::Method::Post),
+      "PUT" => Some(discord::Method::Put),
+      "PATCH" => Some(discord::Method::Patch),
+      "DELETE" => Some(discord::Method::Delete),
+      _ => None,
+   }
+}
+
+impl Guest {
+   fn watch(
+      &mut self,
+      tag: u32,
+      route: &discord::Route,
+      requests: bool,
+      writes: bool,
+   ) -> Resource<Interceptor> {
+      let id = next_id();
+      let filter = filter_of(route);
+      let permissions = Arc::clone(&self.plugin.permissions);
+      if requests {
+         crate::discord::add_request_hook(id, self.plugin.name.clone(), filter, permissions);
+      } else {
+         crate::discord::add_response_hook(id, self.plugin.name.clone(), filter, permissions);
+      }
+      lock(&WATCHES).push(Watch {
+         id,
+         plugin: self.plugin.name.clone(),
+         tag,
+         writes,
+      });
+      self
+         .table
+         .push(Interceptor { id, requests })
+         .expect("a fresh table entry fits")
+   }
+}
+
+impl discord::Host for Guest {
+   fn observe(&mut self, tag: u32, route: discord::Route) -> Resource<Interceptor> {
+      self.watch(tag, &route, false, false)
+   }
+}
+
+impl discord::HostInterceptor for Guest {
+   fn drop(&mut self, interceptor: Resource<Interceptor>) -> wasmtime::Result<()> {
+      self.table.delete(interceptor)?;
+      Ok(())
+   }
+}
+
+impl discord_write::Host for Guest {
+   fn intercept_requests(&mut self, tag: u32, route: discord::Route) -> Resource<Interceptor> {
+      self.watch(tag, &route, true, true)
+   }
+
+   fn intercept_responses(&mut self, tag: u32, route: discord::Route) -> Resource<Interceptor> {
+      self.watch(tag, &route, false, true)
+   }
+}
+
+/// Runs `work` on a fresh thread and waits for it without blocking the
+/// guest's store.
+async fn off_thread<R: Send + 'static>(
+   name: &str,
+   work: impl FnOnce() -> R + Send + 'static,
+) -> Option<R> {
+   let (tx, rx) = oneshot::channel();
+   std::thread::Builder::new()
+      .name(name.to_owned())
+      .spawn(move || {
+         let _ = tx.send(work());
+      })
+      .ok()?;
+   rx.await.ok()
+}
+
+async fn api(
+   method: &'static str,
+   path: String,
+   body: Option<String>,
+) -> Result<discord::Response, discord::RequestError> {
+   if !path.starts_with('/') {
+      return Err(discord::RequestError::BadPath);
+   }
+   let sent = off_thread("sunbird-wasm-discord", move || {
+      let platform = crate::platform().ok_or(discord::RequestError::NoSessionYet)?;
+      let headers = body
+         .is_some()
+         .then(|| ("Content-Type".to_owned(), "application/json".to_owned()))
+         .into_iter()
+         .collect();
+      platform
+         .discord(method, &path, headers, body.map_or_default(String::into_bytes))
+         .map_err(|err| {
+            match err {
+               crate::discord::DiscordError::NoSession => discord::RequestError::NoSessionYet,
+               crate::discord::DiscordError::Path { .. } => discord::RequestError::BadPath,
+               _ => discord::RequestError::Network,
+            }
+         })
+   })
+   .await
+   .ok_or(discord::RequestError::Network)??;
+   Ok(discord::Response {
+      status: u16::try_from(sent.status).unwrap_or(0),
+      body:   String::from_utf8_lossy(&sent.body).into_owned(),
+   })
+}
+
+impl<T: Send> discord::HostWithStore<T> for HasSelf<Guest> {
+   async fn get(
+      _accessor: &Accessor<T, Self>,
+      path: String,
+   ) -> Result<discord::Response, discord::RequestError> {
+      api("GET", path, None).await
+   }
+}
+
+impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
+   async fn send(
+      _accessor: &Accessor<T, Self>,
+      request: discord_write::Write,
+   ) -> Result<discord::Response, discord::RequestError> {
+      let method = match request.method {
+         discord_write::WriteMethod::Post => "POST",
+         discord_write::WriteMethod::Put => "PUT",
+         discord_write::WriteMethod::Patch => "PATCH",
+         discord_write::WriteMethod::Delete => "DELETE",
+      };
+      api(method, request.path, request.body).await
+   }
+}
+
+/// Runs the wasm request interceptors among `matched` on a request the client
+/// is about to send.
+#[must_use]
+pub fn intercept_request(matched: &[u64], method: &str, path: &str, body: &[u8]) -> RequestAction {
+   use super::bindings::exports::sunbird::plugin::discord_write_handler::RequestVerdict;
+   let Some(host) = wasm_host() else {
+      return RequestAction::Pass;
+   };
+   if private(path) {
+      return RequestAction::Pass;
+   }
+   let Some(method_enum) = method_of(method) else {
+      return RequestAction::Pass;
+   };
+   let watches = lock(&WATCHES)
+      .iter()
+      .filter(|watch| matched.contains(&watch.id) && watch.writes)
+      .map(|watch| (watch.plugin.clone(), watch.tag))
+      .collect::<Vec<_>>();
+   let mut current = body.to_vec();
+   let mut changed = false;
+   for (plugin_name, tag) in watches {
+      let Some(plugin) = host.plugin(&plugin_name) else {
+         continue;
+      };
+      let request = discord::Request {
+         method: method_enum,
+         path:   path.to_owned(),
+         body:   Some(String::from_utf8_lossy(&current).into_owned()),
+      };
+      let verdict = host.blocking(&plugin, async |accessor, exports| {
+         let Some(handler) = exports.discord_write.as_ref() else {
+            return Ok(RequestVerdict::Keep);
+         };
+         handler.call_on_request(accessor, tag, request).await
+      });
+      match verdict {
+         Some(RequestVerdict::Drop) => return RequestAction::Drop,
+         Some(RequestVerdict::Body(text)) => {
+            let (before, after) = (
+               Links::scan(&String::from_utf8_lossy(&current)),
+               Links::scan(&text),
+            );
+            if plugin
+               .shared
+               .permissions
+               .added(&before, &after, |_| false)
+               .is_some()
+            {
+               log::warn!("[{plugin_name}] dropped a request rewrite adding a foreign host");
+               continue;
+            }
+            current = text.into_bytes();
+            changed = true;
+         },
+         Some(RequestVerdict::Keep) | None => {},
+      }
+   }
+   if changed {
+      RequestAction::Replace(current)
+   } else {
+      RequestAction::Pass
+   }
+}
+
+/// Runs the wasm response hooks among `matched`, in order, and returns the
+/// response the client sees.
+#[must_use]
+pub fn intercept_response(
+   matched: &[u64],
+   method: &str,
+   path: &str,
+   status: i32,
+   body: Vec<u8>,
+) -> (i32, Vec<u8>) {
+   let Some(host) = wasm_host() else {
+      return (status, body);
+   };
+   let Some(method_enum) = method_of(method) else {
+      return (status, body);
+   };
+   if private(path) {
+      return (status, body);
+   }
+   let watches = lock(&WATCHES)
+      .iter()
+      .filter(|watch| matched.contains(&watch.id))
+      .map(|watch| (watch.plugin.clone(), watch.tag, watch.writes))
+      .collect::<Vec<_>>();
+   let (mut status, mut body) = (status, body);
+   for (plugin_name, tag, writes) in watches {
+      let Some(plugin) = host.plugin(&plugin_name) else {
+         continue;
+      };
+      let request = discord::Request {
+         method: method_enum,
+         path:   path.to_owned(),
+         body:   None,
+      };
+      let response = discord::Response {
+         status: u16::try_from(status).unwrap_or(0),
+         body:   String::from_utf8_lossy(&body).into_owned(),
+      };
+      let (tx, rx) = mpsc::channel::<Option<discord::Response>>();
+      plugin.run(Box::new(move |accessor, exports| {
+         Box::pin(async move {
+            let replaced = if writes {
+               match exports.discord_write.as_ref() {
+                  Some(handler) => {
+                     handler
+                        .call_on_response(accessor, tag, request, response)
+                        .await?
+                  },
+                  None => None,
+               }
+            } else {
+               if let Some(handler) = exports.discord.as_ref() {
+                  handler
+                     .call_on_response(accessor, tag, request, response)
+                     .await?;
+               }
+               None
+            };
+            let _ = tx.send(replaced);
+            Ok(())
+         })
+      }));
+      if !writes {
+         continue;
+      }
+      let Ok(Some(replaced)) = rx.recv_timeout(crate::discord::TIMEOUT) else {
+         continue;
+      };
+      let before = Links::scan(&String::from_utf8_lossy(&body));
+      let after = Links::scan(&replaced.body);
+      if plugin
+         .shared
+         .permissions
+         .added(&before, &after, |_| false)
+         .is_some()
+      {
+         log::warn!("[{plugin_name}] dropped a response rewrite adding a foreign host");
+         continue;
+      }
+      status = i32::from(replaced.status);
+      body = replaced.body.into_bytes();
+   }
+   (status, body)
+}
+
+impl http::Host for Guest {}
+
+impl<T: Send> http::HostWithStore<T> for HasSelf<Guest> {
+   async fn fetch(
+      accessor: &Accessor<T, Self>,
+      request: http::Request,
+   ) -> Result<http::Response, http::FetchError> {
+      let permissions = accessor.with(|mut access| Arc::clone(&access.get().plugin.permissions));
+      if !permissions.fetch(&request.url) {
+         return Err(http::FetchError::BadUrl);
+      }
+      let method = match request.method {
+         http::Method::Get => "GET",
+         http::Method::Head => "HEAD",
+         http::Method::Post => "POST",
+         http::Method::Put => "PUT",
+         http::Method::Patch => "PATCH",
+         http::Method::Delete => "DELETE",
+      };
+      let fetch = crate::fetch::Request {
+         url:     request.url,
+         method:  method.to_owned(),
+         headers: request.headers,
+         body:    request.body,
+      };
+      let sent = off_thread("sunbird-wasm-fetch", move || crate::fetch::send(&fetch))
+         .await
+         .ok_or_else(|| http::FetchError::Network("no thread".to_owned()))?;
+      match sent {
+         Ok(response) => {
+            Ok(http::Response {
+               status:  u16::try_from(response.status).unwrap_or(0),
+               headers: Vec::new(),
+               body:    response.body,
+            })
+         },
+         Err(crate::fetch::FetchError::TooLarge { .. }) => Err(http::FetchError::TooLarge),
+         Err(crate::fetch::FetchError::NotHttp { .. }) => Err(http::FetchError::BadUrl),
+         Err(err) => Err(http::FetchError::Network(err.to_string())),
+      }
+   }
+}
+
+pub struct Command;
+
+impl commands::Host for Guest {
+   fn register(
+      &mut self,
+      _tag: u32,
+      _name: String,
+      _description: String,
+      _icon: Option<Icon>,
+   ) -> Result<Resource<Command>, commands::CommandError> {
+      Err(commands::CommandError::NotOnThisPlatform)
+   }
+}
+
+impl commands::HostCommand for Guest {
+   fn drop(&mut self, command: Resource<Command>) -> wasmtime::Result<()> {
+      self.table.delete(command)?;
+      Ok(())
+   }
+}
+
+/// Which mounted node a platform id belongs to.
+struct Mount {
+   plugin: String,
+   tag:    u32,
+}
+
+static MOUNTS: Mutex<BTreeMap<u64, Mount>> = Mutex::new(BTreeMap::new());
+
+pub struct Node {
+   tag:       u32,
+   component: ui::Component,
+   /// The platform id while the node is mounted as a slot's root.
+   mounted:   Option<u64>,
+}
+
+pub struct Mounted {
+   id: u64,
+}
+
+impl Drop for Mounted {
+   fn drop(&mut self) {
+      lock(&MOUNTS).remove(&self.id);
+      if let Some(platform) = crate::platform() {
+         platform.unmount(self.id);
+      }
+   }
+}
+
+pub struct VirtualList;
+pub struct Decorator;
+
+const fn kind_of(component: &ui::Component) -> u8 {
+   match component {
+      ui::Component::Row(_) => 0,
+      ui::Component::Column(_) => 1,
+      ui::Component::Text(_) => 2,
+      ui::Component::Button(_) => 3,
+      ui::Component::Input(_) => 4,
+      ui::Component::Scroll(_) => 5,
+      ui::Component::Image(_) => 6,
+      ui::Component::Icon(_) => 7,
+      ui::Component::Toggle(_) => 8,
+      ui::Component::Divider => 9,
+   }
+}
+
+fn icon_uri(icon: &Icon) -> Option<&str> {
+   match icon {
+      Icon::Url(url) => Some(url),
+      Icon::Mana(_) | Icon::Svg(_) => None,
+   }
+}
+
+impl Guest {
+   fn allowed(&self, component: &ui::Component) -> Result<(), ui::UiError> {
+      let uri = match component {
+         ui::Component::Image(image) => Some(image.url.as_str()),
+         ui::Component::Icon(icon) => icon_uri(icon),
+         ui::Component::Button(button) => button.icon.as_ref().and_then(icon_uri),
+         _ => None,
+      };
+      match uri {
+         Some(uri) if !self.plugin.permissions.image(uri) => Err(ui::UiError::Refused),
+         _ => Ok(()),
+      }
+   }
+}
+
+fn button_of(component: &ui::Component) -> Option<ButtonSpec> {
+   let ui::Component::Button(button) = component else {
+      return None;
+   };
+   Some(ButtonSpec {
+      label:    button.label.clone(),
+      icon:     button.icon.clone().map(|icon| {
+         match icon {
+            Icon::Mana(name) => IconSpec::Mana(name),
+            Icon::Svg(svg) => IconSpec::Svg(svg),
+            Icon::Url(url) => IconSpec::Url(url),
+         }
+      }),
+      active:   button.active,
+      disabled: button.disabled,
+   })
+}
+
+const fn refusal(refused: UiRefusal) -> ui::UiError {
+   match refused {
+      UiRefusal::NotOnThisPlatform => ui::UiError::NotOnThisPlatform,
+      UiRefusal::NotFoundInThisBuild => ui::UiError::NotFoundInThisBuild,
+   }
+}
+
+impl ui::HostNode for Guest {
+   fn create(&mut self, tag: u32, component: ui::Component) -> Result<Resource<Node>, ui::UiError> {
+      self.allowed(&component)?;
+      self
+         .table
+         .push(Node {
+            tag,
+            component,
+            mounted: None,
+         })
+         .map_err(|_| ui::UiError::NotOnThisPlatform)
+   }
+
+   fn list(&mut self, tag: u32, _rows: Resource<VirtualList>) -> Resource<Node> {
+      self
+         .table
+         .push(Node {
+            tag,
+            component: ui::Component::Divider,
+            mounted: None,
+         })
+         .expect("a fresh table entry fits")
+   }
+
+   fn update(&mut self, node: Resource<Node>, component: ui::Component) -> Result<(), ui::UiError> {
+      self.allowed(&component)?;
+      let node = self
+         .table
+         .get_mut(&node)
+         .map_err(|_| ui::UiError::NotOnThisPlatform)?;
+      if kind_of(&node.component) != kind_of(&component) {
+         return Err(ui::UiError::WrongKind);
+      }
+      node.component = component;
+      if let (Some(id), Some(button), Some(platform)) =
+         (node.mounted, button_of(&node.component), crate::platform())
+      {
+         platform.update_button(id, &button);
+      }
+      Ok(())
+   }
+
+   fn insert(
+      &mut self,
+      _node: Resource<Node>,
+      _child: Resource<Node>,
+      _before: Option<Resource<Node>>,
+   ) {
+   }
+
+   fn remove(&mut self, _node: Resource<Node>, _child: Resource<Node>) {}
+
+   fn set_input(&mut self, _node: Resource<Node>, _text: String) {}
+
+   fn drop(&mut self, node: Resource<Node>) -> wasmtime::Result<()> {
+      self.table.delete(node)?;
+      Ok(())
+   }
+}
+
+impl ui::HostVirtualList for Guest {
+   fn new(&mut self, _tag: u32, _count: u32, _row_height: u32) -> Resource<VirtualList> {
+      self
+         .table
+         .push(VirtualList)
+         .expect("a fresh table entry fits")
+   }
+
+   fn set_count(&mut self, _list: Resource<VirtualList>, _count: u32) {}
+
+   fn refresh(&mut self, _list: Resource<VirtualList>) {}
+
+   fn drop(&mut self, list: Resource<VirtualList>) -> wasmtime::Result<()> {
+      self.table.delete(list)?;
+      Ok(())
+   }
+}
+
+impl ui::HostMounted for Guest {
+   fn drop(&mut self, mounted: Resource<Mounted>) -> wasmtime::Result<()> {
+      self.table.delete(mounted)?;
+      Ok(())
+   }
+}
+
+impl ui::HostDecorator for Guest {
+   fn invalidate(&mut self, _decorator: Resource<Decorator>, _id: Option<u64>) {}
+
+   fn drop(&mut self, decorator: Resource<Decorator>) -> wasmtime::Result<()> {
+      self.table.delete(decorator)?;
+      Ok(())
+   }
+}
+
+impl ui::Host for Guest {
+   fn mount(
+      &mut self,
+      slot: ui::Slot,
+      root: Resource<Node>,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let slot = match slot {
+         ui::Slot::ComposerActions => MountSlot::ComposerActions,
+         ui::Slot::HeaderActions => MountSlot::HeaderActions,
+         ui::Slot::ServerList => MountSlot::ServerList,
+         ui::Slot::SettingsPage => return Err(ui::UiError::NotOnThisPlatform),
+      };
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      let node = self
+         .table
+         .get_mut(&root)
+         .map_err(|_| ui::UiError::NotOnThisPlatform)?;
+      let button = button_of(&node.component).ok_or(ui::UiError::NotOnThisPlatform)?;
+      let id = next_id();
+      platform
+         .mount_button(&self.plugin.name, slot, id, &button)
+         .map_err(refusal)?;
+      node.mounted = Some(id);
+      lock(&MOUNTS).insert(id, Mount {
+         plugin: self.plugin.name.clone(),
+         tag:    node.tag,
+      });
+      self
+         .table
+         .push(Mounted { id })
+         .map_err(|_| ui::UiError::NotOnThisPlatform)
+   }
+
+   fn popout(
+      &mut self,
+      _anchor: Resource<Node>,
+      _root: Resource<Node>,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      Err(ui::UiError::NotOnThisPlatform)
+   }
+
+   fn sheet(&mut self, _title: String, _root: Resource<Node>) -> Resource<Mounted> {
+      self
+         .table
+         .push(Mounted { id: next_id() })
+         .expect("a fresh table entry fits")
+   }
+
+   fn decorate(
+      &mut self,
+      _tag: u32,
+      _decoration: ui::Decoration,
+      _priority: i32,
+   ) -> Result<Resource<Decorator>, ui::UiError> {
+      Err(ui::UiError::NotOnThisPlatform)
+   }
+
+   fn current_place(&mut self) -> Place {
+      here()
+   }
+
+   fn insert_composer(&mut self, text: String) -> Result<(), ui::UiError> {
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .insert_composer(&text)
+         .map_err(refusal)
+   }
+
+   fn toast(&mut self, text: String) {
+      crate::toast(&text);
+   }
+
+   fn copy(&mut self, text: String) {
+      if let Some(platform) = crate::platform()
+         && let Err(refused) = platform.copy(&text)
+      {
+         log::warn!("[{}] copy: {refused:?}", self.plugin.name);
+      }
+   }
+
+   fn open_url(&mut self, url: String) -> Result<(), ui::UiError> {
+      if !self.plugin.permissions.link(&url) {
+         return Err(ui::UiError::Refused);
+      }
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .open_url(&url)
+         .map_err(refusal)
+   }
+}
+
+fn here() -> Place {
+   let here = crate::platform().map_or_default(super::super::platform::Platform::here);
+   Place {
+      channel: here.channel.and_then(|id| id.parse().ok()),
+      guild:   here.guild.and_then(|id| id.parse().ok()),
+   }
+}
+
+/// Sends a press to the plugin that mounted the button with platform id `id`.
+pub fn pressed(id: u64) {
+   let Some(host) = wasm_host() else {
+      return;
+   };
+   let Some((plugin_name, tag)) = lock(&MOUNTS)
+      .get(&id)
+      .map(|mount| (mount.plugin.clone(), mount.tag))
+   else {
+      return;
+   };
+   let Some(plugin) = host.plugin(&plugin_name) else {
+      return;
+   };
+   let place = here();
+   plugin.run(Box::new(move |accessor, exports| {
+      Box::pin(async move {
+         match exports.ui.as_ref() {
+            Some(handler) => {
+               handler
+                  .call_on_event(accessor, tag, UiEvent::Press, place)
+                  .await
+            },
+            None => Ok(()),
+         }
+      })
+   }));
+}

@@ -884,6 +884,40 @@ fn update_state() -> Reply {
    })
 }
 
+/// Installs a JS bundle, or a wasm component by its magic bytes.
+fn install(name: &str, body: &[u8]) -> Reply {
+   #[cfg(not(target_os = "ios"))]
+   let saved = if body.starts_with(b"\0asm") {
+      crate::save_wasm(name, body.to_vec())
+   } else {
+      save_js(name, body)
+   };
+   #[cfg(target_os = "ios")]
+   let saved = save_js(name, body);
+   match saved {
+      Ok(()) => {
+         crate::refresh_settings();
+         ok_json(&Done::Installed(name))
+      },
+      Err(message @ crate::Error::PluginStart { .. }) => {
+         err("422 Unprocessable Entity", &message.to_string())
+      },
+      #[cfg(not(target_os = "ios"))]
+      Err(message @ crate::Error::Wasm(_)) => err("422 Unprocessable Entity", &message.to_string()),
+      Err(crate::Error::NotUtf8 { .. }) => err("400 Bad Request", "plugin source must be UTF-8"),
+      Err(message) => err("500 Internal Server Error", &message.to_string()),
+   }
+}
+
+fn save_js(name: &str, body: &[u8]) -> Result<(), crate::Error> {
+   let source = String::from_utf8(body.to_vec()).map_err(|_| {
+      crate::Error::NotUtf8 {
+         url: name.to_owned(),
+      }
+   })?;
+   crate::save_source(name, source)
+}
+
 fn plugin_route(method: &str, rest: &str, body: &[u8]) -> Reply {
    let (raw_name, action) = rest
       .split_once('/')
@@ -910,21 +944,7 @@ fn plugin_route(method: &str, rest: &str, body: &[u8]) -> Reply {
             },
          )
       },
-      ("PUT" | "POST", None) => {
-         let Ok(source) = String::from_utf8(body.to_vec()) else {
-            return err("400 Bad Request", "plugin source must be UTF-8");
-         };
-         match crate::save_source(name, source) {
-            Ok(()) => {
-               crate::refresh_settings();
-               ok_json(&Done::Installed(name))
-            },
-            Err(message @ crate::Error::PluginStart { .. }) => {
-               err("422 Unprocessable Entity", &message.to_string())
-            },
-            Err(message) => err("500 Internal Server Error", &message.to_string()),
-         }
-      },
+      ("PUT" | "POST", None) => install(name, body),
       ("DELETE", None) => {
          match crate::uninstall(name) {
             Ok(outcome) => {

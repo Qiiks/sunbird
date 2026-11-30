@@ -1,0 +1,126 @@
+//! `plugin-pack <plugin dir>... --out <dir>` builds each Rust plugin crate for
+//! `wasm32-unknown-unknown`, wraps the module as a component, and writes
+//! `<out>/<name>.wasm`.
+
+use std::{
+   env,
+   path::{
+      Path,
+      PathBuf,
+   },
+   process::Command,
+};
+
+use misstep::{
+   OptionExt,
+   ResultExt,
+   bail,
+   report,
+};
+use serde::{
+   Deserialize,
+   Serialize,
+};
+
+const MANIFEST: &str = "sunbird:manifest";
+
+fn main() -> misstep::Result<()> {
+   misstep::install_panic_hook();
+   let mut args = env::args().skip(1);
+   let (mut plugins, mut out) = (Vec::new(), None);
+   while let Some(arg) = args.next() {
+      if arg == "--out" {
+         out = Some(PathBuf::from(
+            args.next().context("--out needs a directory")?,
+         ));
+      } else {
+         plugins.push(PathBuf::from(arg));
+      }
+   }
+   let Some(out) = out.filter(|_| !plugins.is_empty()) else {
+      bail!("usage: plugin-pack <plugin dir>... --out <dir>");
+   };
+   std::fs::create_dir_all(&out).with_context(|| out.display().to_string())?;
+   for plugin in plugins {
+      let packed = pack(&plugin, &out).with_context(|| plugin.display().to_string())?;
+      println!("{}", serde_json::to_string(&packed)?);
+   }
+   Ok(())
+}
+
+/// What `sunbird_sdk::plugin!` wrote, as `web/tools/bundle-plugins.ts` lists
+/// it.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+struct Manifest {
+   description: String,
+   version:     String,
+   author:      String,
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   warning:     Option<String>,
+   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+   unlisted:    bool,
+}
+
+/// One line of output per plugin.
+#[derive(Serialize)]
+struct Packed {
+   name:     String,
+   manifest: Manifest,
+}
+
+fn pack(plugin: &Path, out: &Path) -> misstep::Result<Packed> {
+   let name = plugin
+      .file_name()
+      .and_then(|name| name.to_str())
+      .context("plugin directory has no name")?
+      .to_owned();
+   let target =
+      env::var_os("CARGO_TARGET_DIR").map_or_else(|| plugin.join("target"), PathBuf::from);
+   let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+   let status = Command::new(cargo)
+      .arg("build")
+      .arg("--release")
+      .arg("--target=wasm32-unknown-unknown")
+      .arg("--manifest-path")
+      .arg(plugin.join("Cargo.toml"))
+      .env("CARGO_TARGET_DIR", &target)
+      .status()
+      .context("running cargo")?;
+   if !status.success() {
+      bail!("cargo build failed with {status}");
+   }
+   let module_path = target
+      .join("wasm32-unknown-unknown/release")
+      .join(format!("{}.wasm", name.replace('-', "_")));
+   let module = std::fs::read(&module_path).with_context(|| module_path.display().to_string())?;
+   let listed = manifest(&module)
+      .context("the module has no sunbird:manifest section, call sunbird_sdk::plugin!")?
+      .context("sunbird:manifest needs description, version and author")?;
+   let component = wit_component::ComponentEncoder::default()
+      .module(&module)
+      .and_then(|encoder| encoder.validate(true).encode())
+      .map_err(|err| report!("wrapping the module: {err:#}"))?;
+   manifest(&component)
+      .context("wrapping dropped the sunbird:manifest section")?
+      .context("wrapping broke the sunbird:manifest section")?;
+   std::fs::write(out.join(format!("{name}.wasm")), component)?;
+   Ok(Packed {
+      name,
+      manifest: listed,
+   })
+}
+
+fn manifest(bytes: &[u8]) -> Option<serde_json::Result<Manifest>> {
+   wasmparser::Parser::new(0)
+      .parse_all(bytes)
+      .find_map(|payload| {
+         match payload.ok()? {
+            wasmparser::Payload::CustomSection(section) if section.name() == MANIFEST => {
+               Some(section.data())
+            },
+            _ => None,
+         }
+      })
+      .map(serde_json::from_slice::<Manifest>)
+}

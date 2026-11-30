@@ -584,7 +584,7 @@ impl Engine {
          for (event, list) in hooks.iter_mut() {
             list.retain(|hook| hook.plugin != name);
             if list.is_empty() {
-               gateway::uninstall(*event);
+               gateway::uninstall(*event, gateway::Owner::Js);
             }
          }
          hooks.retain(|_, list| !list.is_empty());
@@ -700,15 +700,34 @@ impl Engine {
             disabled.insert(name.clone());
          }
       }
+      #[cfg(not(target_os = "ios"))]
+      let wasm = crate::wasm::host().map(|host| {
+         let (on, off) = host.toggled();
+         enabled.extend(on);
+         disabled.extend(off);
+         host.chosen()
+      });
       let remote_shell = crate::remote_shell_enabled();
       let json = self.with(|ctx| {
          let registry = ctx.userdata::<Registry<'_>>();
          let chosen = registry.as_ref().map(|registry| registry.chosen.borrow());
          let empty = BTreeMap::new();
+         let js = chosen.as_deref().unwrap_or(&empty);
+         #[cfg(not(target_os = "ios"))]
+         let settings = match wasm {
+            Some(wasm) if !wasm.is_empty() => {
+               let mut merged = js.clone();
+               merged.extend(wasm);
+               Cow::Owned(merged)
+            },
+            _ => Cow::Borrowed(js),
+         };
+         #[cfg(target_os = "ios")]
+         let settings = Cow::Borrowed(js);
          serde_json::to_vec(&Choices {
             disabled,
             enabled,
-            settings: Cow::Borrowed(chosen.as_deref().unwrap_or(&empty)),
+            settings,
             staff: crate::staff_enabled(),
             remote_shell,
          })
@@ -1076,6 +1095,14 @@ pub fn load_plugins(state: &'static State, bundled: Vec<Plugin>) -> Result<Vec<S
          },
       }
    }
+   let dir = state.plugins_dir();
+   plugins.retain(|name, _| {
+      let replaced = dir.join(format!("{name}.wasm")).exists();
+      if replaced {
+         log::info!("{name}: the .wasm build replaces the .js one");
+      }
+      !replaced
+   });
    for (name, loaded) in &mut plugins {
       let enabled = if Header::from(loaded.source.as_str()).default_off {
          choices.enabled.contains(name)

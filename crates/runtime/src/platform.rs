@@ -36,6 +36,47 @@ use crate::{
    },
 };
 
+/// Where a wasm plugin's button goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MountSlot {
+   ComposerActions,
+   HeaderActions,
+   ServerList,
+}
+
+#[derive(Clone, Debug)]
+pub enum IconSpec {
+   /// A Mana icon by its name in the running build.
+   Mana(String),
+   Svg(String),
+   Url(String),
+}
+
+/// A wasm plugin's button, as the platform draws it.
+#[derive(Clone, Debug)]
+pub struct ButtonSpec {
+   pub label:    String,
+   pub icon:     Option<IconSpec>,
+   /// Drawn in the accent tint, like a toggle that is on.
+   pub active:   bool,
+   pub disabled: bool,
+}
+
+/// Why the platform could not do what a wasm plugin asked.
+#[derive(Clone, Copy, Debug)]
+pub enum UiRefusal {
+   NotOnThisPlatform,
+   NotFoundInThisBuild,
+}
+
+/// What the user has open.
+#[derive(Clone, Debug, Default)]
+pub struct Here {
+   pub channel: Option<String>,
+   pub guild:   Option<String>,
+   pub me:      Option<String>,
+}
+
 /// Something the user should hear about outside the settings page.
 pub enum Notice<'a> {
    /// The site has a newer loader or newer plugins.
@@ -141,5 +182,38 @@ pub trait Platform: Sync {
    /// The endpoints [`Self::route`] answers, for the debug shell's help.
    fn routes(&self) -> &'static str {
       ""
+   }
+
+   /// Adds or replaces the wasm button `id` in `slot`. A press reaches
+   /// [`crate::wasm::pressed`].
+   fn mount_button(
+      &self,
+      _plugin: &str,
+      _slot: MountSlot,
+      _id: u64,
+      _button: &ButtonSpec,
+   ) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Redraws the mounted wasm button `id` in place.
+   fn update_button(&self, _id: u64, _button: &ButtonSpec) {}
+
+   fn unmount(&self, _id: u64) {}
+
+   fn here(&self) -> Here {
+      Here::default()
+   }
+
+   fn insert_composer(&self, _text: &str) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn copy(&self, _text: &str) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn open_url(&self, _url: &str) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
    }
 }

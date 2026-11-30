@@ -21,6 +21,11 @@ serde_json   = { workspace = true }
 # rquickjs-sys ships pregenerated bindings for desktop triples only.
 rquickjs = { features = [ "bindgen" ], workspace = true }
 
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+futures    = { workspace = true }
+wasmparser = { workspace = true }
+wasmtime   = { workspace = true }
+
 [target."cfg(unix)".dependencies]
 libc = { workspace = true }
 
