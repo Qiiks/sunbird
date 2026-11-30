@@ -671,6 +671,13 @@ impl entities::HostMessage for Guest {
       self.table.push(copy).map_err(|_| EditError::TooLate)
    }
 
+   fn raw_json(&mut self, message: Resource<Entity>) -> String {
+      self
+         .with_entity(&message, |message| message.read(|json| Some(json.to_string())))
+         .flatten()
+         .unwrap_or_default()
+   }
+
    fn drop(&mut self, message: Resource<Entity>) -> wasmtime::Result<()> {
       self.drop_entity(message)
    }

@@ -83,6 +83,8 @@ interface entities {
       set-reply-ping: func(ping: bool) -> result<_, edit-error>;
       /// A writable copy of this message that outlives the handler, for `rewrite.enqueue-update`.
       detach: func() -> result<message, edit-error>;
+      /// The message as Discord's JSON, for fields the typed views miss.
+      raw-json: func() -> string;
    }
 
    /// A request or response body.
