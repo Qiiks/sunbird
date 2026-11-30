@@ -11,6 +11,7 @@ use std::{
       Arc,
       Mutex,
       PoisonError,
+      Weak,
       atomic::{
          AtomicU64,
          Ordering,
@@ -88,12 +89,16 @@ use crate::{
          Lease,
       },
       host as wasm_host,
+      pages::{
+         self,
+         NodeData,
+      },
    },
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-fn next_id() -> u64 {
+pub(crate) fn next_id() -> u64 {
    OWNED | NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -1273,22 +1278,30 @@ struct Mount {
 
 static MOUNTS: Mutex<BTreeMap<u64, Mount>> = Mutex::new(BTreeMap::new());
 
-pub struct Node {
-   tag:       u32,
-   component: ui::Component,
-   /// The platform id while the node is mounted as a slot's root.
-   mounted:   Option<u64>,
+pub struct Node(pub(crate) Arc<Mutex<NodeData>>);
+
+/// A mounted button or an open page, which comes down when dropped.
+pub enum Mounted {
+   Button(u64),
+   Page(u64),
 }
 
-pub struct Mounted {
-   id: u64,
+impl Mounted {
+   pub(crate) const fn page(id: u64) -> Self {
+      Self::Page(id)
+   }
 }
 
 impl Drop for Mounted {
    fn drop(&mut self) {
-      lock(&MOUNTS).remove(&self.id);
-      if let Some(platform) = crate::platform() {
-         platform.unmount(self.id);
+      match *self {
+         Self::Button(id) => {
+            lock(&MOUNTS).remove(&id);
+            if let Some(platform) = crate::platform() {
+               platform.unmount(id);
+            }
+         },
+         Self::Page(id) => pages::close(id),
       }
    }
 }
@@ -1465,47 +1478,86 @@ impl ui::HostNode for Guest {
       self.allowed(&component)?;
       self
          .table
-         .push(Node {
-            tag,
-            component,
-            mounted: None,
-         })
+         .push(Node(NodeData::new(tag, component)))
          .map_err(|_| ui::UiError::NotOnThisPlatform)
    }
 
    fn update(&mut self, node: Resource<Node>, component: ui::Component) -> Result<(), ui::UiError> {
       self.allowed(&component)?;
-      let node = self
-         .table
-         .get_mut(&node)
-         .map_err(|_| ui::UiError::NotOnThisPlatform)?;
-      if kind_of(&node.component) != kind_of(&component) {
+      let tree = self.tree(&node)?;
+      let mut data = lock(&tree);
+      if kind_of(&data.component) != kind_of(&component) {
          return Err(ui::UiError::WrongKind);
       }
-      node.component = component;
-      if let (Some(id), Some(button), Some(platform)) =
-         (node.mounted, button_of(&node.component), crate::platform())
-      {
+      data.component = component;
+      let mounted = data.mounted.zip(button_of(&data.component));
+      drop(data);
+      if let (Some((id, button)), Some(platform)) = (mounted, crate::platform()) {
          platform.update_button(id, &button);
       }
+      pages::redraw(&tree);
       Ok(())
    }
 
-   fn insert(
-      &mut self,
-      _node: Resource<Node>,
-      _child: Resource<Node>,
-      _before: Option<Resource<Node>>,
-   ) {
+   fn insert(&mut self, node: Resource<Node>, child: Resource<Node>, before: Option<Resource<Node>>) {
+      let (Ok(parent), Ok(child)) = (self.tree(&node), self.tree(&child)) else {
+         return;
+      };
+      let before = before.and_then(|before| self.tree(&before).ok());
+      if Arc::ptr_eq(&parent, &child) || lock(&child).page.is_some() {
+         return;
+      }
+      let old = lock(&child).parent.upgrade();
+      if let Some(old) = old {
+         lock(&old).children.retain(|known| !Arc::ptr_eq(known, &child));
+         pages::redraw(&old);
+      }
+      lock(&child).parent = Arc::downgrade(&parent);
+      let mut data = lock(&parent);
+      let at = before
+         .and_then(|before| data.children.iter().position(|known| Arc::ptr_eq(known, &before)))
+         .unwrap_or(data.children.len());
+      data.children.insert(at, child);
+      drop(data);
+      pages::redraw(&parent);
    }
 
-   fn remove(&mut self, _node: Resource<Node>, _child: Resource<Node>) {}
+   fn remove(&mut self, node: Resource<Node>, child: Resource<Node>) {
+      let (Ok(parent), Ok(child)) = (self.tree(&node), self.tree(&child)) else {
+         return;
+      };
+      let mut data = lock(&parent);
+      let before = data.children.len();
+      data.children.retain(|known| !Arc::ptr_eq(known, &child));
+      let removed = data.children.len() != before;
+      drop(data);
+      if removed {
+         lock(&child).parent = Weak::new();
+         pages::redraw(&parent);
+      }
+   }
 
-   fn set_input(&mut self, _node: Resource<Node>, _text: String) {}
+   fn set_input(&mut self, node: Resource<Node>, text: String) {
+      let Ok(tree) = self.tree(&node) else {
+         return;
+      };
+      lock(&tree).typed = Some(text);
+      pages::redraw(&tree);
+   }
 
    fn drop(&mut self, node: Resource<Node>) -> wasmtime::Result<()> {
       self.table.delete(node)?;
       Ok(())
+   }
+}
+
+impl Guest {
+   fn tree(&self, node: &Resource<Node>) -> Result<Arc<Mutex<NodeData>>, ui::UiError> {
+      self
+         .table
+         .get(node)
+         .map(|node| Arc::clone(&node.0))
+         .map_err(|_| ui::UiError::NotOnThisPlatform)
    }
 }
 
@@ -1529,10 +1581,8 @@ impl ui::Host for Guest {
          ui::Slot::SettingsPage => return Err(ui::UiError::NotOnThisPlatform),
       };
       let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
-      let node = self
-         .table
-         .get_mut(&root)
-         .map_err(|_| ui::UiError::NotOnThisPlatform)?;
+      let tree = self.tree(&root)?;
+      let mut node = lock(&tree);
       let button = button_of(&node.component).ok_or(ui::UiError::NotOnThisPlatform)?;
       let id = next_id();
       platform
@@ -1543,10 +1593,19 @@ impl ui::Host for Guest {
          plugin: self.plugin.name.clone(),
          tag:    node.tag,
       });
+      drop(node);
       self
          .table
-         .push(Mounted { id })
+         .push(Mounted::Button(id))
          .map_err(|_| ui::UiError::NotOnThisPlatform)
+   }
+
+   fn open_page(
+      &mut self,
+      title: String,
+      root: Resource<Node>,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      self.show_page(title, &root)
    }
 
    fn decorate(
@@ -1567,7 +1626,7 @@ impl ui::Host for Guest {
    }
 
    fn current_place(&mut self) -> Place {
-      here()
+      place_here()
    }
 
    fn insert_composer(&mut self, text: String) -> Result<(), ui::UiError> {
@@ -1600,7 +1659,7 @@ impl ui::Host for Guest {
    }
 }
 
-fn here() -> Place {
+pub(crate) fn place_here() -> Place {
    let here = crate::platform().map_or_default(crate::Platform::here);
    Place {
       channel: here.channel.and_then(|id| id.parse().ok()),
@@ -1622,7 +1681,7 @@ pub fn pressed(id: u64) {
    let Some(plugin) = host.plugin(&plugin_name) else {
       return;
    };
-   let place = here();
+   let place = place_here();
    plugin.run(Box::new(move |accessor, exports| {
       Box::pin(async move {
          match exports.ui.as_ref() {

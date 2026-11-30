@@ -172,6 +172,9 @@ interface ui {
    resource action;
 
    mount: func(slot: slot, root: borrow<node>) -> result<mounted, ui-error>;
+   /// `root` and everything under it as a page of its own, redrawn as nodes change. The root's
+   /// tag gets `dismissed` when the user closes it.
+   open-page: func(title: string, root: borrow<node>) -> result<mounted, ui-error>;
    decorate: func(tag: u32, where: decoration, priority: s32) -> result<decorator, ui-error>;
    add-message-action: func(tag: u32, action: message-action) -> result<action, ui-error>;
    /// Without `message`, a list of `options` like Discord's message menu. With it, a dialog

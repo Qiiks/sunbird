@@ -66,6 +66,14 @@ pub use platform::{
    IconSpec,
    MountSlot,
    Notice,
+   Align,
+   ButtonStyle,
+   PageEvent,
+   PageKind,
+   PageNode,
+   PageSpec,
+   Space,
+   TextStyle,
    Platform,
    Rendered,
    Tweak,
@@ -532,6 +540,14 @@ pub fn wasm_action_visible(action: u64, message: &str) -> bool {
       let _ = (action, message);
       false
    }
+}
+
+/// Passes what the user did on wasm page `page` to the plugin that opened it.
+pub fn wasm_page_event(page: u64, event: PageEvent) {
+   #[cfg(not(target_os = "ios"))]
+   wasm::pages::event(page, event);
+   #[cfg(target_os = "ios")]
+   let _ = (page, event);
 }
 
 /// Sends a press to the wasm button the platform mounted as `id`.

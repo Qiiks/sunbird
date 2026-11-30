@@ -81,6 +81,8 @@ use phoenix_runtime::{
    IconSpec,
    MountSlot,
    Notice,
+   PageEvent,
+   PageSpec,
    Platform,
    Plugin,
    Started,
@@ -128,6 +130,21 @@ struct Desktop;
 
 /// The slot each mounted wasm button is drawn in, by its id.
 static MOUNTED: LazyLock<Mutex<HashMap<u64, MountSlot>>> = LazyLock::new(Mutex::default);
+
+/// The modal each open wasm page is drawn in, by the page's id.
+static PAGES: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
+
+/// Wasm page `id` as a modal page holding its tree.
+fn page_modal(id: u64, page: &PageSpec) -> modal::PageModalSpec {
+   modal::PageModalSpec {
+      title:    page.title.clone(),
+      sections: vec![modal::ModalSection::Tree {
+         page:     id,
+         root:     page.root.clone(),
+         on_event: Arc::new(move |event| phoenix_runtime::wasm_page_event(id, event)),
+      }],
+   }
+}
 
 /// A `POST /ui/choose` or `POST /ui/sheet` body.
 #[derive(serde::Deserialize)]
@@ -656,6 +673,41 @@ impl Platform for Desktop {
          Some(MountSlot::HeaderActions) => toolbar::remove(id),
          Some(MountSlot::ServerList) => server_list::remove(&[id]),
          None => {},
+      }
+   }
+
+   fn open_page(&self, id: u64, page: &PageSpec) -> Result<(), UiRefusal> {
+      if !modal::hooked() {
+         return Err(UiRefusal::NotFoundInThisBuild);
+      }
+      let dismissed: Arc<dyn Fn() + Send + Sync> =
+         Arc::new(move || phoenix_runtime::wasm_page_event(id, PageEvent::Dismissed));
+      let shown = modal::open_page_closing(page_modal(id, page), Some(dismissed));
+      PAGES
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .insert(id, shown);
+      Ok(())
+   }
+
+   fn update_page(&self, id: u64, page: &PageSpec) {
+      let shown = PAGES
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .get(&id)
+         .copied();
+      if let Some(shown) = shown {
+         modal::replace_page(shown, page_modal(id, page));
+      }
+   }
+
+   fn close_page(&self, id: u64) {
+      let shown = PAGES
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .remove(&id);
+      if let Some(shown) = shown {
+         modal::close_page(shown);
       }
    }
 

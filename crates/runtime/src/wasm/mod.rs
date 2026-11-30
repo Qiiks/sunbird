@@ -18,6 +18,7 @@ pub mod decorations;
 pub mod endpoint;
 pub mod entities;
 pub mod imports;
+pub mod pages;
 pub mod regex;
 
 use std::{

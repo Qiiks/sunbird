@@ -134,6 +134,129 @@ pub struct WasmDecorator {
    pub priority:   i32,
 }
 
+/// A wasm plugin's page: its title and the node tree it built.
+#[derive(Clone, Debug)]
+pub struct PageSpec {
+   pub title: String,
+   pub root:  PageNode,
+}
+
+/// One node of a page. `key` names it in [`PageEvent`]s.
+#[derive(Clone, Debug)]
+pub struct PageNode {
+   pub key:      u32,
+   pub kind:     PageKind,
+   pub children: Vec<Self>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Space {
+   None,
+   Xs,
+   Sm,
+   Md,
+   Lg,
+   Xl,
+}
+
+impl Space {
+   /// In logical pixels, Discord's spacing scale.
+   #[must_use]
+   pub const fn px(self) -> f32 {
+      match self {
+         Self::None => 0.0,
+         Self::Xs => 4.0,
+         Self::Sm => 8.0,
+         Self::Md => 12.0,
+         Self::Lg => 16.0,
+         Self::Xl => 24.0,
+      }
+   }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+   Start,
+   Center,
+   End,
+   Stretch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextStyle {
+   Body,
+   Muted,
+   Heading,
+   Label,
+   Code,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonStyle {
+   Primary,
+   Secondary,
+   Ghost,
+   Pill,
+   Icon,
+   Danger,
+}
+
+#[derive(Clone, Debug)]
+pub enum PageKind {
+   Row {
+      gap:   Space,
+      align: Align,
+      wrap:  bool,
+   },
+   Column {
+      gap:   Space,
+      align: Align,
+   },
+   Text {
+      text:  String,
+      style: TextStyle,
+      /// 0xRRGGBB.
+      color: Option<u32>,
+   },
+   Button {
+      label:    String,
+      icon:     Option<IconSpec>,
+      style:    ButtonStyle,
+      active:   bool,
+      disabled: bool,
+   },
+   Input {
+      text:        String,
+      placeholder: String,
+      search:      bool,
+      multiline:   bool,
+   },
+   Scroll {
+      max_height: Option<u32>,
+      columns:    u8,
+   },
+   Image {
+      url:    String,
+      width:  u32,
+      height: u32,
+   },
+   Icon(IconSpec),
+   Toggle {
+      label: String,
+      on:    bool,
+   },
+   Divider,
+}
+
+/// What the user did on a wasm plugin's page.
+#[derive(Clone, Debug)]
+pub enum PageEvent {
+   Pressed(u32),
+   Toggled(u32, bool),
+   Typed(u32, String),
+   Dismissed,
+}
+
 /// A row in a menu or a picker.
 #[derive(Clone, Debug)]
 pub struct ChoiceSpec {
@@ -293,6 +416,17 @@ pub trait Platform: Sync {
    fn update_button(&self, _id: u64, _button: &ButtonSpec) {}
 
    fn unmount(&self, _id: u64) {}
+
+   /// Opens wasm page `id`. What the user does there reaches
+   /// [`crate::wasm_page_event`].
+   fn open_page(&self, _id: u64, _page: &PageSpec) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Redraws open page `id` from `page`.
+   fn update_page(&self, _id: u64, _page: &PageSpec) {}
+
+   fn close_page(&self, _id: u64) {}
 
    fn here(&self) -> Here {
       Here::default()
