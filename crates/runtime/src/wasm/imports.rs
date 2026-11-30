@@ -1378,6 +1378,8 @@ impl Guest {
             Ok(holding) => {
                self.holds.insert(key, Held(holding));
             },
+            // Desktop-only tweaks are switches with nothing to hold on phones.
+            Err(ui::UiError::NotOnThisPlatform) => {},
             Err(err) => log::warn!("[{}] {key} holds nothing: {err:?}", self.plugin.name),
          }
       }
