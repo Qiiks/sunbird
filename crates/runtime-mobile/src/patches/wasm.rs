@@ -9,6 +9,7 @@ use std::{
       MutexGuard,
       PoisonError,
    },
+   thread,
 };
 
 use phoenix_runtime::{
@@ -57,6 +58,20 @@ static CONTRIBUTIONS: LazyLock<Mutex<HashMap<Owned, ContributionId>>> =
 
 fn contributions() -> MutexGuard<'static, HashMap<Owned, ContributionId>> {
    CONTRIBUTIONS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The sheet a wasm action with children opens.
+#[derive(Clone)]
+struct Submenu {
+   title: String,
+   rows:  Vec<ChoiceSpec>,
+}
+
+/// By action id.
+static SUBMENUS: LazyLock<Mutex<HashMap<u64, Submenu>>> = LazyLock::new(Mutex::default);
+
+fn submenus() -> MutexGuard<'static, HashMap<u64, Submenu>> {
+   SUBMENUS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn owner(contribution: ContributionId) -> Option<Owned> {
@@ -144,6 +159,12 @@ pub fn redecorate(decorator: &WasmDecorator, item: Option<u64>) {
 }
 
 pub fn action_added(action: &WasmAction) {
+   if !action.children.is_empty() {
+      submenus().insert(action.id, Submenu {
+         title: action.row.label.clone(),
+         rows:  action.children.clone(),
+      });
+   }
    stand_in(Owned::Action(action.id), Contribution {
       id:          ContributionId::next(),
       plugin:      action.plugin.clone(),
@@ -158,6 +179,7 @@ pub fn action_added(action: &WasmAction) {
 }
 
 pub fn action_removed(action: &WasmAction) {
+   submenus().remove(&action.id);
    take_down(Owned::Action(action.id));
 }
 
@@ -274,9 +296,20 @@ pub fn press(contribution: ContributionId, message: Option<&str>) -> bool {
    match owner(contribution) {
       Some(Owned::Button(id)) => phoenix_runtime::wasm_button_pressed(id),
       Some(Owned::Action(action)) => {
-         if let Some(message) = message {
+         let Some(message) = message else {
+            return true;
+         };
+         let Some(submenu) = submenus().get(&action).cloned() else {
             phoenix_runtime::wasm_action_press(action, None, message);
-         }
+            return true;
+         };
+         // The sheet waits on this worker to draw it.
+         let message = message.to_owned();
+         thread::spawn(move || {
+            if let Ok(Some(child)) = choose(Some(&submenu.title), None, &submenu.rows) {
+               phoenix_runtime::wasm_action_press(action, Some(child), &message);
+            }
+         });
       },
       Some(Owned::Decorator(_)) | None => return false,
    }
