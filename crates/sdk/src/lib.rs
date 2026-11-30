@@ -1,28 +1,28 @@
-//! `sunbird_sdk::plugin!` sets up a wasm plugin crate:
+//! `#[sunbird_sdk::plugin(..)]` on a plugin's `impl Plugin` sets up the crate:
 //!
 //! - its world, `sunbird:plugin/base` plus one `with-*` world per grant, so the
-//!   component imports exactly the interfaces its grants allow
+//!   component imports exactly the interfaces its grants allow, and an export
+//!   for each handler the `impl` implements
 //! - the bindings for that world, through `wit_bindgen::generate!`
 //! - the `sunbird:manifest` custom section the host reads its metadata from
-//! - a `Plugin` trait with one method per host call the grants allow, each
-//!   doing nothing by default, which the `plugin` type implements
+//! - the `Plugin` trait the `impl` fills in
 //!
 //! ```ignore
-//! sunbird_sdk::plugin! {
-//!    plugin: ClearUrls,
+//! struct ClearUrls;
+//!
+//! #[sunbird_sdk::plugin(
 //!    tags: Hook,
 //!    grants: [rewrite, messages],
 //!    description: "Removes tracking parameters from links",
 //!    version: "0.2.0",
 //!    author: "amaanq",
-//! }
-//!
-//! struct ClearUrls;
-//!
+//! )]
 //! impl Plugin for ClearUrls {
 //!    fn send(tag: Hook, text: String, _place: Place) -> Verdict { ... }
 //! }
 //! ```
+
+mod settings;
 
 use proc_macro::TokenStream;
 use quote::quote;
@@ -107,15 +107,17 @@ struct Manifest {
 struct Plugin {
    grants:   Vec<Grant>,
    manifest: Manifest,
-   /// The type implementing the generated `Plugin` trait.
-   ty:       syn::Path,
+   /// The type implementing the generated `Plugin` trait, from the `impl`.
+   ty:       Option<syn::Path>,
    /// What the plugin's handlers receive in place of the raw `u32` tag.
    tags:     Option<syn::Path>,
+   /// A `#[derive(Settings)]` struct the settings page comes from.
+   settings: Option<Ident>,
 }
 
 impl Parse for Plugin {
    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-      let (mut grants, mut manifest, mut ty, mut tags) =
+      let (mut grants, mut manifest, mut tags, mut settings) =
          (Vec::new(), Manifest::default(), None, None);
       while !input.is_empty() {
          let key = input.parse::<Ident>()?;
@@ -135,13 +137,13 @@ impl Parse for Plugin {
             "warning" => manifest.warning = Some(input.parse::<LitStr>()?.value()),
             "enabled" => manifest.enabled = Some(input.parse::<LitBool>()?.value),
             "unlisted" => manifest.unlisted = input.parse::<LitBool>()?.value,
-            "plugin" => ty = Some(input.parse::<syn::Path>()?),
             "tags" => tags = Some(input.parse::<syn::Path>()?),
+            "settings" => settings = Some(input.parse::<Ident>()?),
             _ => {
                return Err(syn::Error::new(
                   key.span(),
-                  "expected plugin, tags, grants, description, version, author, enabled, warning, \
-                   unlisted or min_sunbird",
+                  "expected tags, settings, grants, description, version, author, enabled, \
+                   warning, unlisted or min_sunbird",
                ));
             },
          }
@@ -149,47 +151,67 @@ impl Parse for Plugin {
             input.parse::<Token![,]>()?;
          }
       }
-      let ty = ty
-         .ok_or_else(|| input.error("expected `plugin: <type>`, the type implementing `Plugin`"))?;
       Ok(Self {
          grants,
          manifest,
-         ty,
+         ty: None,
          tags,
+         settings,
       })
    }
 }
 
-#[proc_macro]
+/// One handler interface: the `Plugin` methods it forwards to, which put it in
+/// the plugin's world when the plugin implements any of them.
+struct Handler {
+   export:  &'static str,
+   grant:   Option<(&'static str, bool)>,
+   methods: &'static [&'static str],
+   items:   proc_macro2::TokenStream,
+   forward: proc_macro2::TokenStream,
+}
+
+#[proc_macro_attribute]
+pub fn plugin(attr: TokenStream, item: TokenStream) -> TokenStream {
+   let mut plugin = parse_macro_input!(attr as Plugin);
+   let implementation = parse_macro_input!(item as syn::ItemImpl);
+   let syn::Type::Path(self_ty) = &*implementation.self_ty else {
+      return syn::Error::new_spanned(&implementation.self_ty, "implement Plugin for a named type")
+         .into_compile_error()
+         .into();
+   };
+   plugin.ty = Some(self_ty.path.clone());
+   let implemented = implementation
+      .items
+      .iter()
+      .filter_map(|item| {
+         match item {
+            syn::ImplItem::Fn(method) => Some(method.sig.ident.to_string()),
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   expand(plugin, &implemented)
+      .map_or_else(
+         syn::Error::into_compile_error,
+         |glue| quote!(#glue #implementation),
+      )
+      .into()
+}
+
 #[expect(
    clippy::too_many_lines,
    reason = "one template of the glue every plugin gets"
 )]
-pub fn plugin(input: TokenStream) -> TokenStream {
-   let plugin = parse_macro_input!(input as Plugin);
-   let includes = plugin
-      .grants
-      .iter()
-      .map(|grant| format!("include sunbird:plugin/{}@0.1.0;", grant.world()))
-      .collect::<Vec<_>>()
-      .join(" ");
-   let world = format!(
-      "package sunbird:guest;\nworld plugin {{ include sunbird:plugin/base@0.1.0; {includes} }}"
-   );
-   let wit = concat!(env!("CARGO_MANIFEST_DIR"), "/../../wit");
-
-   let manifest = match serde_json::to_string(&plugin.manifest) {
-      Ok(manifest) => manifest,
-      Err(err) => {
-         return syn::Error::new(proc_macro2::Span::call_site(), err)
-            .into_compile_error()
-            .into();
-      },
-   };
+fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::TokenStream> {
+   let manifest = serde_json::to_string(&plugin.manifest)
+      .map_err(|err| syn::Error::new(proc_macro2::Span::call_site(), err))?;
    let bytes = proc_macro2::Literal::byte_string(manifest.as_bytes());
    let length = manifest.len();
 
-   let ty = plugin.ty;
+   let ty = plugin
+      .ty
+      .ok_or_else(|| syn::Error::new(proc_macro2::Span::call_site(), "no plugin type"))?;
    let tags = plugin
       .tags
       .map_or_else(|| quote!(u32), |tags| quote!(#tags));
@@ -202,8 +224,349 @@ pub fn plugin(input: TokenStream) -> TokenStream {
 
    let handlers = quote!(exports::sunbird::plugin);
    let imports = quote!(sunbird::plugin);
-   let mut methods = Vec::new();
-   let mut forwards = Vec::new();
+   let (setting_changed, on_change, define) = plugin.settings.as_ref().map_or_else(
+      || {
+         (
+            quote!(async fn setting_changed(_key: String, _value: #imports::settings::Value) {}),
+            quote! {
+               async fn on_change(key: String, value: #imports::settings::Value) {
+                  <#ty as Plugin>::setting_changed(key, value).await;
+               }
+            },
+            quote!(),
+         )
+      },
+      |settings| {
+         let key = quote::format_ident!("{settings}Key");
+         (
+            quote! {
+               /// `settings` holds every setting as it is now.
+               async fn setting_changed(_key: #key, _settings: #settings) {}
+            },
+            quote! {
+               async fn on_change(key: String, _value: #imports::settings::Value) {
+                  let Ok(key) = key.parse::<#key>() else {
+                     return;
+                  };
+                  <#ty as Plugin>::setting_changed(key, #settings::load()).await;
+               }
+            },
+            quote!(#settings::define();),
+         )
+      },
+   );
+
+   let all = [
+      Handler {
+         export:  "settings-handler",
+         grant:   None,
+         methods: &["setting_changed", "setting_pressed"],
+         items:   quote! {
+            #setting_changed
+
+            async fn setting_pressed(_key: String) {}
+         },
+         forward: quote! {
+            impl #handlers::settings_handler::Guest for SunbirdExports {
+               #on_change
+
+               async fn on_press(key: String) {
+                  <#ty as Plugin>::setting_pressed(key).await;
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "ui-handler",
+         grant:   None,
+         methods: &["ui_event", "render", "render_row"],
+         items:   quote! {
+            async fn ui_event(
+               _tag: Tag,
+               _event: #handlers::ui_handler::Event,
+               _place: #imports::types::Place,
+            ) {
+            }
+
+            fn render(
+               _tag: Tag,
+               _item: #handlers::ui_handler::Item,
+            ) -> Option<#imports::ui::Node> {
+               None
+            }
+
+            /// Only called for a list the plugin made.
+            fn render_row(_tag: Tag, _index: u32) -> #imports::ui::Node {
+               unreachable!("a row of a list the plugin never made")
+            }
+         },
+         forward: quote! {
+            impl #handlers::ui_handler::Guest for SunbirdExports {
+               async fn on_event(
+                  tag: u32,
+                  event: #handlers::ui_handler::Event,
+                  place: #imports::types::Place,
+               ) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::ui_event(tag, event, place).await;
+               }
+
+               fn render(tag: u32, item: #handlers::ui_handler::Item) -> Option<#imports::ui::Node> {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return None;
+                  };
+                  <#ty as Plugin>::render(tag, item)
+               }
+
+               fn render_row(tag: u32, index: u32) -> #imports::ui::Node {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     unreachable!("a row of a list the plugin never made");
+                  };
+                  <#ty as Plugin>::render_row(tag, index)
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "commands-handler",
+         grant:   None,
+         methods: &["command"],
+         items:   quote! {
+            async fn command(
+               _tag: Tag,
+               _args: String,
+               _place: #imports::types::Place,
+            ) -> #handlers::commands_handler::Outcome {
+               #handlers::commands_handler::Outcome::None
+            }
+         },
+         forward: quote! {
+            impl #handlers::commands_handler::Guest for SunbirdExports {
+               async fn run(
+                  tag: u32,
+                  args: String,
+                  place: #imports::types::Place,
+               ) -> #handlers::commands_handler::Outcome {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return #handlers::commands_handler::Outcome::None;
+                  };
+                  <#ty as Plugin>::command(tag, args, place).await
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "gateway-handler",
+         grant:   Some(("gateway", gateway)),
+         methods: &["gateway_event"],
+         items:   quote! {
+            async fn gateway_event(_tag: Tag, _payload: &#imports::gateway::Payload) {}
+         },
+         forward: quote! {
+            impl #handlers::gateway_handler::Guest for SunbirdExports {
+               async fn on_event(tag: u32, payload: &#imports::gateway::Payload) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::gateway_event(tag, payload).await;
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "rewrite-handler",
+         grant:   Some(("rewrite", rewrite)),
+         methods: &["rewrite"],
+         items:   quote! {
+            fn rewrite(
+               _tag: Tag,
+               _payload: &#imports::gateway::Payload,
+            ) -> #handlers::rewrite_handler::Verdict {
+               #handlers::rewrite_handler::Verdict::Keep
+            }
+         },
+         forward: quote! {
+            impl #handlers::rewrite_handler::Guest for SunbirdExports {
+               fn on_event(
+                  tag: u32,
+                  payload: &#imports::gateway::Payload,
+               ) -> #handlers::rewrite_handler::Verdict {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return #handlers::rewrite_handler::Verdict::Keep;
+                  };
+                  <#ty as Plugin>::rewrite(tag, payload)
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "discord-handler",
+         grant:   Some(("discord_read", discord)),
+         methods: &["discord_response"],
+         items:   quote! {
+            async fn discord_response(
+               _tag: Tag,
+               _request: #imports::discord::Request,
+               _status: u16,
+               _body: &#imports::entities::Body,
+            ) {
+            }
+         },
+         forward: quote! {
+            impl #handlers::discord_handler::Guest for SunbirdExports {
+               async fn on_response(
+                  tag: u32,
+                  request: #imports::discord::Request,
+                  status: u16,
+                  body: &#imports::entities::Body,
+               ) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::discord_response(tag, request, status, body).await;
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "discord-write-handler",
+         grant:   Some(("discord_write", write)),
+         methods: &["discord_request", "discord_rewrite_response"],
+         items:   quote! {
+            fn discord_request(
+               _tag: Tag,
+               _request: #imports::discord::Request,
+               _body: &#imports::entities::Body,
+            ) -> #handlers::discord_write_handler::RequestVerdict {
+               #handlers::discord_write_handler::RequestVerdict::Keep
+            }
+
+            async fn discord_rewrite_response(
+               _tag: Tag,
+               _request: #imports::discord::Request,
+               _status: u16,
+               _body: &#imports::entities::Body,
+            ) -> Option<#imports::discord::Response> {
+               None
+            }
+         },
+         forward: quote! {
+            impl #handlers::discord_write_handler::Guest for SunbirdExports {
+               fn on_request(
+                  tag: u32,
+                  request: #imports::discord::Request,
+                  body: &#imports::entities::Body,
+               ) -> #handlers::discord_write_handler::RequestVerdict {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return #handlers::discord_write_handler::RequestVerdict::Keep;
+                  };
+                  <#ty as Plugin>::discord_request(tag, request, body)
+               }
+
+               async fn on_response(
+                  tag: u32,
+                  request: #imports::discord::Request,
+                  status: u16,
+                  body: &#imports::entities::Body,
+               ) -> Option<#imports::discord::Response> {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return None;
+                  };
+                  <#ty as Plugin>::discord_rewrite_response(tag, request, status, body).await
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "messages-handler",
+         grant:   Some(("messages", messages)),
+         methods: &["send"],
+         items:   quote! {
+            fn send(
+               _tag: Tag,
+               _text: String,
+               _place: #imports::types::Place,
+            ) -> #handlers::messages_handler::Verdict {
+               #handlers::messages_handler::Verdict::Keep
+            }
+         },
+         forward: quote! {
+            impl #handlers::messages_handler::Guest for SunbirdExports {
+               fn on_send(
+                  tag: u32,
+                  text: String,
+                  place: #imports::types::Place,
+               ) -> #handlers::messages_handler::Verdict {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return #handlers::messages_handler::Verdict::Keep;
+                  };
+                  <#ty as Plugin>::send(tag, text, place)
+               }
+            }
+         },
+      },
+   ];
+   let known = std::iter::once("init")
+      .chain(
+         all.iter()
+            .flat_map(|handler| handler.methods.iter().copied()),
+      )
+      .collect::<Vec<_>>();
+   if let Some(unknown) = implemented
+      .iter()
+      .find(|name| !known.contains(&name.as_str()))
+   {
+      return Err(syn::Error::new(
+         proc_macro2::Span::call_site(),
+         format!("`{unknown}` is no Plugin method"),
+      ));
+   }
+   let used = all
+      .into_iter()
+      .filter(|handler| {
+         (handler.export == "settings-handler" && plugin.settings.is_some())
+            || handler
+               .methods
+               .iter()
+               .any(|method| implemented.iter().any(|name| name == method))
+      })
+      .collect::<Vec<_>>();
+   if let Some((grant, _)) = used
+      .iter()
+      .find_map(|handler| handler.grant.filter(|(_, granted)| !granted))
+   {
+      return Err(syn::Error::new(
+         proc_macro2::Span::call_site(),
+         format!("this handler needs `grants: [{grant}]`"),
+      ));
+   }
+   let items = used
+      .iter()
+      .map(|handler| &handler.items)
+      .collect::<Vec<_>>();
+   let forwards = used
+      .iter()
+      .map(|handler| &handler.forward)
+      .collect::<Vec<_>>();
+
+   let includes = plugin
+      .grants
+      .iter()
+      .map(|grant| format!("include sunbird:plugin/{}@0.1.0;", grant.world()))
+      .chain(
+         used
+            .iter()
+            .map(|handler| format!("export sunbird:plugin/{}@0.1.0;", handler.export)),
+      )
+      .collect::<Vec<_>>()
+      .join(" ");
+   let world = format!(
+      "package sunbird:guest;\nworld plugin {{ include sunbird:plugin/base@0.1.0; {includes} }}"
+   );
+   let wit = concat!(env!("CARGO_MANIFEST_DIR"), "/../../wit");
+
    let mut errors = vec![
       quote!(#imports::ui::UiError),
       quote!(#imports::storage::StorageError),
@@ -233,143 +596,8 @@ pub fn plugin(input: TokenStream) -> TokenStream {
          }
       }
    });
-   if gateway {
-      methods.push(quote! {
-         async fn gateway_event(_tag: Tag, _payload: &#imports::gateway::Payload) {}
-      });
-      forwards.push(quote! {
-         impl #handlers::gateway_handler::Guest for SunbirdExports {
-            async fn on_event(tag: u32, payload: &#imports::gateway::Payload) {
-               let Ok(tag) = Tag::try_from(tag) else {
-               return;
-            };
-            <#ty as Plugin>::gateway_event(tag, payload).await;
-            }
-         }
-      });
-   }
-   if rewrite {
-      methods.push(quote! {
-         fn rewrite(
-            _tag: Tag,
-            _payload: &#imports::gateway::Payload,
-         ) -> #handlers::rewrite_handler::Verdict {
-            #handlers::rewrite_handler::Verdict::Keep
-         }
-      });
-      forwards.push(quote! {
-         impl #handlers::rewrite_handler::Guest for SunbirdExports {
-            fn on_event(
-               tag: u32,
-               payload: &#imports::gateway::Payload,
-            ) -> #handlers::rewrite_handler::Verdict {
-               let Ok(tag) = Tag::try_from(tag) else {
-               return #handlers::rewrite_handler::Verdict::Keep;
-            };
-            <#ty as Plugin>::rewrite(tag, payload)
-            }
-         }
-      });
-   }
-   if discord {
-      methods.push(quote! {
-         async fn discord_response(
-            _tag: Tag,
-            _request: #imports::discord::Request,
-            _status: u16,
-            _body: &#imports::entities::Body,
-         ) {
-         }
-      });
-      forwards.push(quote! {
-         impl #handlers::discord_handler::Guest for SunbirdExports {
-            async fn on_response(
-               tag: u32,
-               request: #imports::discord::Request,
-               status: u16,
-               body: &#imports::entities::Body,
-            ) {
-               let Ok(tag) = Tag::try_from(tag) else {
-               return;
-            };
-            <#ty as Plugin>::discord_response(tag, request, status, body).await;
-            }
-         }
-      });
-   }
-   if write {
-      methods.push(quote! {
-         fn discord_request(
-            _tag: Tag,
-            _request: #imports::discord::Request,
-            _body: &#imports::entities::Body,
-         ) -> #handlers::discord_write_handler::RequestVerdict {
-            #handlers::discord_write_handler::RequestVerdict::Keep
-         }
 
-         async fn discord_rewrite_response(
-            _tag: Tag,
-            _request: #imports::discord::Request,
-            _status: u16,
-            _body: &#imports::entities::Body,
-         ) -> Option<#imports::discord::Response> {
-            None
-         }
-      });
-      forwards.push(quote! {
-         impl #handlers::discord_write_handler::Guest for SunbirdExports {
-            fn on_request(
-               tag: u32,
-               request: #imports::discord::Request,
-               body: &#imports::entities::Body,
-            ) -> #handlers::discord_write_handler::RequestVerdict {
-               let Ok(tag) = Tag::try_from(tag) else {
-               return #handlers::discord_write_handler::RequestVerdict::Keep;
-            };
-            <#ty as Plugin>::discord_request(tag, request, body)
-            }
-
-            async fn on_response(
-               tag: u32,
-               request: #imports::discord::Request,
-               status: u16,
-               body: &#imports::entities::Body,
-            ) -> Option<#imports::discord::Response> {
-               let Ok(tag) = Tag::try_from(tag) else {
-               return None;
-            };
-            <#ty as Plugin>::discord_rewrite_response(tag, request, status, body).await
-            }
-         }
-      });
-   }
-   if messages {
-      methods.push(quote! {
-         fn send(
-            _tag: Tag,
-            _text: String,
-            _place: #imports::types::Place,
-         ) -> #handlers::messages_handler::Verdict {
-            #handlers::messages_handler::Verdict::Keep
-         }
-      });
-      forwards.push(quote! {
-         impl #handlers::messages_handler::Guest for SunbirdExports {
-            fn on_send(
-               tag: u32,
-               text: String,
-               place: #imports::types::Place,
-            ) -> #handlers::messages_handler::Verdict {
-               let Ok(tag) = Tag::try_from(tag) else {
-               return #handlers::messages_handler::Verdict::Keep;
-            };
-            <#ty as Plugin>::send(tag, text, place)
-            }
-         }
-      });
-   }
-
-   quote! {
+   Ok(quote! {
       ::wit_bindgen::generate!({
          inline: #world,
          path: #wit,
@@ -403,113 +631,32 @@ pub fn plugin(input: TokenStream) -> TokenStream {
       /// do-nothing answer.
       type Tag = #tags;
 
-      /// The calls the host makes into the plugin. Each defaults to doing
-      /// nothing, so a plugin implements only the ones it hooks.
+      /// The calls the host makes into the plugin. Only handlers the plugin
+      /// implements are exported, and their partners default to doing nothing.
       trait Plugin {
          async fn init() -> Result<(), String> {
             Ok(())
          }
 
-         async fn setting_changed(_key: String, _value: #imports::settings::Value) {}
-
-         async fn setting_pressed(_key: String) {}
-
-         async fn ui_event(
-            _tag: Tag,
-            _event: #handlers::ui_handler::Event,
-            _place: #imports::types::Place,
-         ) {
-         }
-
-         fn render(
-            _tag: Tag,
-            _item: #handlers::ui_handler::Item,
-         ) -> Option<#imports::ui::Node> {
-            None
-         }
-
-         /// Only called for a list the plugin made.
-         fn render_row(_tag: Tag, _index: u32) -> #imports::ui::Node {
-            unreachable!("a row of a list the plugin never made")
-         }
-
-         async fn command(
-            _tag: Tag,
-            _args: String,
-            _place: #imports::types::Place,
-         ) -> #handlers::commands_handler::Outcome {
-            #handlers::commands_handler::Outcome::None
-         }
-
-         #(#methods)*
+         #(#items)*
       }
 
       struct SunbirdExports;
 
       impl #handlers::lifecycle::Guest for SunbirdExports {
          async fn init() -> Result<(), String> {
+            #define
             <#ty as Plugin>::init().await
-         }
-      }
-
-      impl #handlers::settings_handler::Guest for SunbirdExports {
-         async fn on_change(key: String, value: #imports::settings::Value) {
-            <#ty as Plugin>::setting_changed(key, value).await;
-         }
-
-         async fn on_press(key: String) {
-            <#ty as Plugin>::setting_pressed(key).await;
-         }
-      }
-
-      impl #handlers::ui_handler::Guest for SunbirdExports {
-         async fn on_event(
-            tag: u32,
-            event: #handlers::ui_handler::Event,
-            place: #imports::types::Place,
-         ) {
-            let Ok(tag) = Tag::try_from(tag) else {
-               return;
-            };
-            <#ty as Plugin>::ui_event(tag, event, place).await;
-         }
-
-         fn render(tag: u32, item: #handlers::ui_handler::Item) -> Option<#imports::ui::Node> {
-            let Ok(tag) = Tag::try_from(tag) else {
-               return None;
-            };
-            <#ty as Plugin>::render(tag, item)
-         }
-
-         fn render_row(tag: u32, index: u32) -> #imports::ui::Node {
-            let Ok(tag) = Tag::try_from(tag) else {
-               unreachable!("a row of a list the plugin never made");
-            };
-            <#ty as Plugin>::render_row(tag, index)
-         }
-      }
-
-      impl #handlers::commands_handler::Guest for SunbirdExports {
-         async fn run(
-            tag: u32,
-            args: String,
-            place: #imports::types::Place,
-         ) -> #handlers::commands_handler::Outcome {
-            let Ok(tag) = Tag::try_from(tag) else {
-               return #handlers::commands_handler::Outcome::None;
-            };
-            <#ty as Plugin>::command(tag, args, place).await
          }
       }
 
       #(#forwards)*
 
       export!(SunbirdExports);
-   }
-   .into()
+   })
 }
 
-/// Turns a fieldless enum into the `tags` type `plugin!` takes, numbering its
+/// Turns a fieldless enum into the `tags` type `plugin` takes, numbering its
 /// variants from 0 in order.
 #[proc_macro_derive(Tag)]
 pub fn tag(input: TokenStream) -> TokenStream {
@@ -556,4 +703,28 @@ pub fn tag(input: TokenStream) -> TokenStream {
       }
    }
    .into()
+}
+
+/// A plugin's settings page as a struct.
+///
+/// `bool` fields are switches, `String` fields text (`multiline` or
+/// `secret`), `f64` numbers, and `#[derive(Choice)]` enums selects. Each field
+/// takes `#[setting(key = "..", title = "..", description = "..", default =
+/// ..)]`, and the key is where the value is saved.
+#[proc_macro_derive(Settings, attributes(setting))]
+pub fn derive_settings(input: TokenStream) -> TokenStream {
+   let input = parse_macro_input!(input as syn::DeriveInput);
+   settings::derive_settings(&input)
+      .unwrap_or_else(syn::Error::into_compile_error)
+      .into()
+}
+
+/// The options of a select setting, each `#[choice(value = "..", label =
+/// "..")]`.
+#[proc_macro_derive(Choice, attributes(choice))]
+pub fn derive_choice(input: TokenStream) -> TokenStream {
+   let input = parse_macro_input!(input as syn::DeriveInput);
+   settings::derive_choice(&input)
+      .unwrap_or_else(syn::Error::into_compile_error)
+      .into()
 }
