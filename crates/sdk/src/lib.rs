@@ -215,6 +215,9 @@ pub fn plugin(input: TokenStream) -> TokenStream {
    if discord {
       errors.push(quote!(#imports::discord::RequestError));
    }
+   if gateway || discord {
+      errors.push(quote!(#imports::entities::EditError));
+   }
    let fetch_error = has(|grant| matches!(grant, Grant::Http)).then(|| {
       quote! {
          impl From<#imports::http::FetchError> for String {
@@ -273,7 +276,8 @@ pub fn plugin(input: TokenStream) -> TokenStream {
          async fn discord_response(
             _tag: Tag,
             _request: #imports::discord::Request,
-            _response: #imports::discord::Response,
+            _status: u16,
+            _body: &#imports::entities::Body,
          ) {
          }
       });
@@ -282,12 +286,13 @@ pub fn plugin(input: TokenStream) -> TokenStream {
             async fn on_response(
                tag: u32,
                request: #imports::discord::Request,
-               response: #imports::discord::Response,
+               status: u16,
+               body: &#imports::entities::Body,
             ) {
                let Ok(tag) = Tag::try_from(tag) else {
                return;
             };
-            <#ty as Plugin>::discord_response(tag, request, response).await;
+            <#ty as Plugin>::discord_response(tag, request, status, body).await;
             }
          }
       });
@@ -297,6 +302,7 @@ pub fn plugin(input: TokenStream) -> TokenStream {
          fn discord_request(
             _tag: Tag,
             _request: #imports::discord::Request,
+            _body: &#imports::entities::Body,
          ) -> #handlers::discord_write_handler::RequestVerdict {
             #handlers::discord_write_handler::RequestVerdict::Keep
          }
@@ -304,7 +310,8 @@ pub fn plugin(input: TokenStream) -> TokenStream {
          async fn discord_rewrite_response(
             _tag: Tag,
             _request: #imports::discord::Request,
-            _response: #imports::discord::Response,
+            _status: u16,
+            _body: &#imports::entities::Body,
          ) -> Option<#imports::discord::Response> {
             None
          }
@@ -314,22 +321,24 @@ pub fn plugin(input: TokenStream) -> TokenStream {
             fn on_request(
                tag: u32,
                request: #imports::discord::Request,
+               body: &#imports::entities::Body,
             ) -> #handlers::discord_write_handler::RequestVerdict {
                let Ok(tag) = Tag::try_from(tag) else {
                return #handlers::discord_write_handler::RequestVerdict::Keep;
             };
-            <#ty as Plugin>::discord_request(tag, request)
+            <#ty as Plugin>::discord_request(tag, request, body)
             }
 
             async fn on_response(
                tag: u32,
                request: #imports::discord::Request,
-               response: #imports::discord::Response,
+               status: u16,
+               body: &#imports::entities::Body,
             ) -> Option<#imports::discord::Response> {
                let Ok(tag) = Tag::try_from(tag) else {
                return None;
             };
-            <#ty as Plugin>::discord_rewrite_response(tag, request, response).await
+            <#ty as Plugin>::discord_rewrite_response(tag, request, status, body).await
             }
          }
       });

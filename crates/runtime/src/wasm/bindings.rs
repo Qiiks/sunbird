@@ -5,6 +5,13 @@ wasmtime::component::bindgen!({
    with: {
       "sunbird:plugin/commands.command": crate::wasm::imports::Command,
       "sunbird:plugin/discord.interceptor": crate::wasm::imports::Interceptor,
+      "sunbird:plugin/entities.attachment": crate::wasm::entities::Entity,
+      "sunbird:plugin/entities.body": crate::wasm::entities::Body,
+      "sunbird:plugin/entities.channel": crate::wasm::entities::Entity,
+      "sunbird:plugin/entities.embed": crate::wasm::entities::Entity,
+      "sunbird:plugin/entities.media": crate::wasm::entities::Entity,
+      "sunbird:plugin/entities.message": crate::wasm::entities::Entity,
+      "sunbird:plugin/entities.user": crate::wasm::entities::Entity,
       "sunbird:plugin/gateway.payload": crate::wasm::imports::Payload,
       "sunbird:plugin/gateway.subscription": crate::wasm::imports::Subscription,
       "sunbird:plugin/messages.send-hook": crate::wasm::imports::SendHook,

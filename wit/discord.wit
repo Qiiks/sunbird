@@ -8,7 +8,6 @@ interface discord {
       method: method,
       /// Relative to the API base, like `/users/@me`.
       path: string,
-      body: option<string>,
    }
 
    record response {
@@ -40,9 +39,10 @@ interface discord {
 }
 
 interface discord-handler {
-   use discord.{request, response};
+   use discord.{request};
+   use entities.{body};
 
-   on-response: async func(tag: u32, request: request, response: response);
+   on-response: async func(tag: u32, request: request, status: u16, body: borrow<body>);
 }
 
 /// Needs the `discord-write` grant.
@@ -68,13 +68,21 @@ interface discord-write {
 
 interface discord-write-handler {
    use discord.{request, response};
+   use entities.{body};
 
+   /// `keep` sends the body with the handler's edits.
    variant request-verdict {
       keep,
       drop,
-      body(string),
+      replace(string),
    }
 
-   on-request: func(tag: u32, request: request) -> request-verdict;
-   on-response: async func(tag: u32, request: request, response: response) -> option<response>;
+   on-request: func(tag: u32, request: request, body: borrow<body>) -> request-verdict;
+   /// None hands the client the response with the handler's edits to `body`.
+   on-response: async func(
+      tag: u32,
+      request: request,
+      status: u16,
+      body: borrow<body>,
+   ) -> option<response>;
 }

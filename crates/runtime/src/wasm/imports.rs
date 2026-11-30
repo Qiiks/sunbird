@@ -33,40 +33,6 @@ use wasmtime::component::{
    Resource,
 };
 
-use crate::wasm::{
-   Guest,
-   OWNED,
-   Plugin,
-   bindings::{
-      exports::sunbird::plugin::{
-         messages_handler::Verdict as SendVerdict,
-         rewrite_handler::Verdict,
-         ui_handler::Event as UiEvent,
-      },
-      sunbird::plugin::{
-         commands,
-         discord,
-         discord_write,
-         gateway,
-         host,
-         http,
-         log as guest_log,
-         messages,
-         rewrite,
-         settings,
-         storage,
-         stores,
-         tweaks,
-         types::{
-            self,
-            Icon,
-            Place,
-         },
-         ui,
-      },
-   },
-   host as wasm_host,
-};
 use crate::{
    ButtonSpec,
    Choice,
@@ -84,6 +50,47 @@ use crate::{
    },
    gateway::Owner,
    permissions::Links,
+   wasm::{
+      Guest,
+      OWNED,
+      Plugin,
+      bindings::{
+         exports::sunbird::plugin::{
+            messages_handler::Verdict as SendVerdict,
+            rewrite_handler::Verdict,
+            ui_handler::Event as UiEvent,
+         },
+         sunbird::plugin::{
+            commands,
+            discord,
+            discord_write,
+            gateway,
+            host,
+            http,
+            log as guest_log,
+            messages,
+            rewrite,
+            settings,
+            storage,
+            stores,
+            tweaks,
+            types::{
+               self,
+               Icon,
+               Place,
+            },
+            ui,
+         },
+      },
+      entities::{
+         self,
+         Body,
+         Doc,
+         Entity,
+         Lease,
+      },
+      host as wasm_host,
+   },
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -427,10 +434,10 @@ impl rewrite::Host for Guest {
          .table
          .get(&payload)
          .map_err(|_| gateway::GatewayError::TooLate)?;
-      if !payload.rewritable {
+      if !payload.lease.writable() {
          return Err(gateway::GatewayError::TooLate);
       }
-      let mut event = lock(&payload.event);
+      let mut event = lock(payload.lease.doc());
       let Some(object) = event.parsed.as_object_mut() else {
          return Err(gateway::GatewayError::BadJson);
       };
@@ -451,10 +458,10 @@ impl rewrite::Host for Guest {
          .table
          .get(&payload)
          .map_err(|_| gateway::GatewayError::TooLate)?;
-      if !payload.rewritable {
+      if !payload.lease.writable() {
          return Err(gateway::GatewayError::TooLate);
       }
-      let mut event = lock(&payload.event);
+      let mut event = lock(payload.lease.doc());
       event.parsed = parsed;
       event.changed = true;
       drop(event);
@@ -472,18 +479,22 @@ impl rewrite::Host for Guest {
       crate::gateway::enqueue(id, json);
       Ok(())
    }
-}
 
-/// One event as the guests see it, parsed once and shared down the chain.
-struct Current {
-   parsed:  Json,
-   changed: bool,
+   fn enqueue_update(&mut self, message: Resource<Entity>) -> Result<(), gateway::GatewayError> {
+      let json = self
+         .table
+         .get(&message)
+         .ok()
+         .and_then(Entity::to_json)
+         .ok_or(gateway::GatewayError::TooLate)?;
+      self.enqueue(gateway::Event::MessageUpdate, json)
+   }
 }
 
 pub struct Payload {
-   event:      Arc<Mutex<Current>>,
-   typed:      Option<gateway::Event>,
-   rewritable: bool,
+   lease: Lease,
+   typed: Option<gateway::Event>,
+   name:  String,
 }
 
 impl gateway::HostPayload for Guest {
@@ -513,6 +524,28 @@ impl gateway::HostPayload for Guest {
       })
    }
 
+   fn message(&mut self, payload: Resource<Payload>) -> Option<Resource<Entity>> {
+      let message = self.table.get(&payload).ok().and_then(|payload| {
+         matches!(
+            payload.typed,
+            Some(gateway::Event::MessageCreate | gateway::Event::MessageUpdate)
+         )
+         .then(|| payload.lease.root())
+      });
+      self.give_one(message)
+   }
+
+   fn channels(&mut self, payload: Resource<Payload>) -> Vec<Resource<Entity>> {
+      let channels = self
+         .table
+         .get(&payload)
+         .map_or_else(
+            |_| Vec::new(),
+            |payload| entities::channels(&payload.lease.root(), &payload.name),
+         );
+      self.give(channels)
+   }
+
    fn raw_json(&mut self, payload: Resource<Payload>) -> String {
       self
          .field(&payload, |json| Some(json.to_string()))
@@ -532,7 +565,7 @@ impl Guest {
       read: impl FnOnce(&Json) -> Option<R>,
    ) -> Option<R> {
       let payload = self.table.get(payload).ok()?;
-      read(&lock(&payload.event).parsed)
+      read(&lock(payload.lease.doc()).parsed)
    }
 }
 
@@ -566,25 +599,23 @@ pub fn before(event: EventId, name: &str, json: &mut String) -> bool {
    if hooks.is_empty() {
       return false;
    }
-   let current = Arc::new(Mutex::new(Current {
-      parsed,
-      changed: false,
-   }));
+   let current = Doc::shared(parsed);
    let typed = typed_event(name);
    for (plugin_name, tag) in hooks {
       let Some(plugin) = host.plugin(&plugin_name) else {
          continue;
       };
       let before = lock(&current).parsed.clone();
+      let lease = Lease::new(&current, true);
       let verdict = host.blocking(&plugin, async |accessor, exports| {
          let Some(handler) = exports.rewrite.as_ref() else {
             return Ok(Verdict::Keep);
          };
          let payload = accessor.with(|mut access| {
             access.get().table.push(Payload {
-               event: Arc::clone(&current),
+               lease: lease.clone(),
                typed,
-               rewritable: true,
+               name: name.to_owned(),
             })
          })?;
          let borrowed = Resource::new_borrow(payload.rep());
@@ -592,6 +623,7 @@ pub fn before(event: EventId, name: &str, json: &mut String) -> bool {
          accessor.with(|mut access| access.get().table.delete(payload))?;
          verdict
       });
+      lease.end();
       match verdict {
          Some(Verdict::Drop) => return true,
          Some(Verdict::Keep) => {},
@@ -636,16 +668,14 @@ pub fn after(event: EventId, name: &str, json: &str) {
    if hooks.is_empty() {
       return;
    }
-   let current = Arc::new(Mutex::new(Current {
-      parsed,
-      changed: false,
-   }));
+   let current = Doc::shared(parsed);
    let typed = typed_event(name);
    for (plugin_name, tag) in hooks {
       let Some(plugin) = host.plugin(&plugin_name) else {
          continue;
       };
-      let current = Arc::clone(&current);
+      let lease = Lease::new(&current, false);
+      let name = name.to_owned();
       plugin.run(Box::new(move |accessor, exports| {
          Box::pin(async move {
             let Some(handler) = exports.gateway.as_ref() else {
@@ -653,14 +683,15 @@ pub fn after(event: EventId, name: &str, json: &str) {
             };
             let payload = accessor.with(|mut access| {
                access.get().table.push(Payload {
-                  event: current,
+                  lease: lease.clone(),
                   typed,
-                  rewritable: false,
+                  name,
                })
             })?;
             let borrowed = Resource::new_borrow(payload.rep());
             let outcome = handler.call_on_event(accessor, tag, borrowed).await;
             accessor.with(|mut access| access.get().table.delete(payload))?;
+            lease.end();
             outcome
          })
       }));
@@ -954,6 +985,40 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
    }
 }
 
+/// A body as the guests see it: parsed when it is JSON, with its text.
+fn body_of(bytes: &[u8], writable: bool) -> (Lease, Body) {
+   let text = std::str::from_utf8(bytes).ok().map(str::to_owned);
+   let parsed = text
+      .as_deref()
+      .and_then(|text| serde_json::from_str::<Json>(text).ok())
+      .unwrap_or(Json::Null);
+   let lease = Lease::new(&Doc::shared(parsed), writable);
+   let body = Body {
+      root: lease.root(),
+      text,
+   };
+   (lease, body)
+}
+
+/// The body after a handler's edits, when it made any.
+fn edited(lease: &Lease) -> Option<String> {
+   let doc = lock(lease.doc());
+   doc.changed.then(|| doc.parsed.to_string())
+}
+
+/// Whether `after` adds a host `plugin` has no grant for to `before`.
+fn adds_foreign(plugin: &Plugin, before: &[u8], after: &str) -> bool {
+   let (before, after) = (
+      Links::scan(&String::from_utf8_lossy(before)),
+      Links::scan(after),
+   );
+   plugin
+      .shared
+      .permissions
+      .added(&before, &after, |_| false)
+      .is_some()
+}
+
 /// Runs the wasm request interceptors among `matched` on a request the client
 /// is about to send.
 #[must_use]
@@ -982,35 +1047,38 @@ pub fn intercept_request(matched: &[u64], method: &str, path: &str, body: &[u8])
       let request = discord::Request {
          method: method_enum,
          path:   path.to_owned(),
-         body:   Some(String::from_utf8_lossy(&current).into_owned()),
       };
+      let (lease, body) = body_of(&current, true);
       let verdict = host.blocking(&plugin, async |accessor, exports| {
          let Some(handler) = exports.discord_write.as_ref() else {
             return Ok(RequestVerdict::Keep);
          };
-         handler.call_on_request(accessor, tag, request).await
+         let body = accessor.with(|mut access| access.get().table.push(body))?;
+         let borrowed = Resource::new_borrow(body.rep());
+         let verdict = handler
+            .call_on_request(accessor, tag, request, borrowed)
+            .await;
+         accessor.with(|mut access| access.get().table.delete(body))?;
+         verdict
       });
-      match verdict {
+      lease.end();
+      let text = match verdict {
          Some(RequestVerdict::Drop) => return RequestAction::Drop,
-         Some(RequestVerdict::Body(text)) => {
-            let (before, after) = (
-               Links::scan(&String::from_utf8_lossy(&current)),
-               Links::scan(&text),
-            );
-            if plugin
-               .shared
-               .permissions
-               .added(&before, &after, |_| false)
-               .is_some()
-            {
-               log::warn!("[{plugin_name}] dropped a request rewrite adding a foreign host");
+         Some(RequestVerdict::Replace(text)) => text,
+         Some(RequestVerdict::Keep) => {
+            let Some(text) = edited(&lease) else {
                continue;
-            }
-            current = text.into_bytes();
-            changed = true;
+            };
+            text
          },
-         Some(RequestVerdict::Keep) | None => {},
+         None => continue,
+      };
+      if adds_foreign(&plugin, &current, &text) {
+         log::warn!("[{plugin_name}] dropped a request rewrite adding a foreign host");
+         continue;
       }
+      current = text.into_bytes();
+      changed = true;
    }
    if changed {
       RequestAction::Replace(current)
@@ -1051,20 +1119,20 @@ pub fn intercept_response(
       let request = discord::Request {
          method: method_enum,
          path:   path.to_owned(),
-         body:   None,
       };
-      let response = discord::Response {
-         status: u16::try_from(status).unwrap_or(0),
-         body:   String::from_utf8_lossy(&body).into_owned(),
-      };
+      let code = u16::try_from(status).unwrap_or(0);
+      let (lease, view) = body_of(&body, writes);
+      let held = lease.clone();
       let (tx, rx) = mpsc::channel::<Option<discord::Response>>();
       plugin.run(Box::new(move |accessor, exports| {
          Box::pin(async move {
+            let view = accessor.with(|mut access| access.get().table.push(view))?;
+            let borrowed = Resource::new_borrow(view.rep());
             let replaced = if writes {
                match exports.discord_write.as_ref() {
                   Some(handler) => {
                      handler
-                        .call_on_response(accessor, tag, request, response)
+                        .call_on_response(accessor, tag, request, code, borrowed)
                         .await?
                   },
                   None => None,
@@ -1072,11 +1140,13 @@ pub fn intercept_response(
             } else {
                if let Some(handler) = exports.discord.as_ref() {
                   handler
-                     .call_on_response(accessor, tag, request, response)
+                     .call_on_response(accessor, tag, request, code, borrowed)
                      .await?;
                }
                None
             };
+            accessor.with(|mut access| access.get().table.delete(view))?;
+            held.end();
             let _ = tx.send(replaced);
             Ok(())
          })
@@ -1084,24 +1154,39 @@ pub fn intercept_response(
       if !writes {
          continue;
       }
-      let Ok(Some(replaced)) = rx.recv_timeout(crate::discord::TIMEOUT) else {
+      let Ok(replaced) = rx.recv_timeout(crate::discord::TIMEOUT) else {
+         lease.end();
          continue;
       };
-      let before = Links::scan(&String::from_utf8_lossy(&body));
-      let after = Links::scan(&replaced.body);
-      if plugin
-         .shared
-         .permissions
-         .added(&before, &after, |_| false)
-         .is_some()
-      {
+      let (code, text) = if let Some(replaced) = replaced {
+         (i32::from(replaced.status), replaced.body)
+      } else {
+         let Some(text) = edited(&lease) else {
+            continue;
+         };
+         (status, text)
+      };
+      if adds_foreign(&plugin, &body, &text) {
          log::warn!("[{plugin_name}] dropped a response rewrite adding a foreign host");
          continue;
       }
-      status = i32::from(replaced.status);
-      body = replaced.body.into_bytes();
+      status = code;
+      body = text.into_bytes();
    }
    (status, body)
+}
+
+impl From<crate::store::Cell> for stores::Cell {
+   fn from(cell: crate::store::Cell) -> Self {
+      use crate::store::Cell;
+      match cell {
+         Cell::Null => Self::Null,
+         Cell::Integer(value) => Self::Integer(value),
+         Cell::Float(value) => Self::Real(value),
+         Cell::Text(text) => Self::Text(text),
+         Cell::Blob(bytes) => Self::Blob(bytes),
+      }
+   }
 }
 
 impl stores::Host for Guest {}
@@ -1111,13 +1196,20 @@ impl<T: Send> stores::HostWithStore<T> for HasSelf<Guest> {
       _accessor: &Accessor<T, Self>,
       query: String,
       args: Vec<String>,
-   ) -> Result<String, String> {
+   ) -> Result<stores::Rows, String> {
       let files = crate::state().ok_or("the runtime has not started")?.files_dir();
       off_thread("sunbird-wasm-sql", move || {
-         let rows = crate::store::database(&files)
+         let found = crate::store::database(&files)
             .and_then(|database| crate::store::query(&database, &query, &args))
             .map_err(|err| err.to_string())?;
-         serde_json::to_string(&rows).map_err(|err| err.to_string())
+         Ok(stores::Rows {
+            columns: found.columns,
+            rows:    found
+               .rows
+               .into_iter()
+               .map(|row| row.into_iter().map(stores::Cell::from).collect())
+               .collect(),
+         })
       })
       .await
       .ok_or("no thread")?
