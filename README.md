@@ -61,11 +61,15 @@ The bundled plugins live in [`plugins/`](plugins/). CI bundles them with esbuild
 |---|---|
 | [`clear-urls`](plugins/clear-urls) | Removes tracking parameters from links you send and receive |
 | [`dearrow`](plugins/dearrow) | Replaces YouTube titles and thumbnails in embeds using DeArrow |
+| [`expression-manager`](plugins/expression-manager) | Picks the emote a shortcode sends, lets you rename or hide emotes, and copies their links |
 | [`fakenitro`](plugins/fakenitro) | Sends custom and animated emojis as links, and renders fake emojis, stickers, and GIFs as real ones |
+| [`ghost-ping`](plugins/ghost-ping) | Tells you when a deleted message pinged you, after it is gone |
 | [`fix-embeds`](plugins/fix-embeds) | Rewrites X/Twitter, Instagram, TikTok, and custom links for working embeds |
 | [`message-latency`](plugins/message-latency) | Flags messages with high send latency |
 | [`message-logger`](plugins/message-logger) | Keeps deleted messages and edit history |
 | [`no-reply-mention`](plugins/no-reply-mention) | Stops your replies from pinging the person you reply to |
+| [`quoter`](plugins/quoter) | Quotes a message from its menu, with mentions and custom emoji resolved |
+| [`scheduled-messages`](plugins/scheduled-messages) | Sends messages later, from a composer button and slash commands |
 | [`silent-message-toggle`](plugins/silent-message-toggle) | Sends messages without notifying anyone, always or when they start with a prefix |
 | [`silent-typing`](plugins/silent-typing) | Prevents Discord from sending typing indicators |
 | [`spoiler-mode`](plugins/spoiler-mode) | Adds a toggle to automatically spoiler everything you send |
@@ -83,7 +87,10 @@ The bundled plugins live in [`plugins/`](plugins/). CI bundles them with esbuild
 | [`platform-indicators`](plugins/platform-indicators) | Shows which devices people are online from: desktop, mobile, web or console |
 | [`read-all`](plugins/read-all) | Adds a button under Home in the server list that marks every server as read (Desktop) |
 | [`reviewdb`](plugins/reviewdb) | Adds a ReviewDB tab to user profiles |
+| [`show-hidden-channels`](plugins/show-hidden-channels) | Lists channels this account cannot view in a server |
+| [`show-hidden-things`](plugins/show-hidden-things) | Shows the invites-paused row on server tooltips without Manage Server |
 | [`show-timeout-duration`](plugins/show-timeout-duration) | Shows remaining timeout duration beside usernames |
+| [`timezones`](plugins/timezones) | Shows each user's local time on profiles and message headers |
 | [`view-icons`](plugins/view-icons) | Lets you copy and save avatars opened in the media viewer (Desktop) |
 
 **Interface**

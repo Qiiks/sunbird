@@ -5,7 +5,9 @@ sets someone else's from what they told you. Your zone shows on your profile
 and next to your messages; other users show a zone only when you stored one.
 
 The table in `src/zones.ts` is generated from the system IANA data for
-2024-2031:
+2024-2031, with aliases for the names people type that ICU spells differently
+(`Asia/Kolkata` for `Asia/Calcutta`, `Europe/Kyiv` for `Europe/Kiev`, and so
+on):
 
 ```sh
 node plugins/timezones/scripts/build-zones.mjs

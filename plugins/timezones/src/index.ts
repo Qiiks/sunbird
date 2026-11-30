@@ -1,4 +1,4 @@
-import { ZONES } from "./zones";
+import { ALIASES, ZONES } from "./zones";
 
 // Equicord's Timezones formats with Intl and can call a third-party service.
 // QuickJS has no Intl, and the service would send user ids off-device, so this
@@ -37,12 +37,13 @@ const settings = phoenix.settings.define({
 const STORED = "zone:";
 
 const storedZone = (userId: string) => phoenix.storage.get<string>(STORED + userId) || undefined;
+const resolve = (zone: string) => (zones.has(zone) ? zone : ALIASES[zone]);
 
 function zoneOf(userId: string | null | undefined, currentUserId: string | null | undefined) {
   if (!userId) return undefined;
   const stored = storedZone(userId);
-  if (stored) return stored;
-  return userId === currentUserId ? settings.zone.trim() || undefined : undefined;
+  const typed = stored ?? (userId === currentUserId ? settings.zone.trim() : "");
+  return typed ? resolve(typed) : undefined;
 }
 
 function clock(zone: string | undefined, at = Date.now()) {
@@ -99,9 +100,9 @@ phoenix.commands.register({
       );
       return;
     }
-    const zone = parts.length > 1 ? parts[1] : parts[0];
-    if (!zones.has(zone)) {
-      phoenix.ui.toast(`Unknown timezone ${zone}. Use an IANA name, like Europe/London`);
+    const zone = resolve(parts.length > 1 ? parts[1] : parts[0]);
+    if (!zone) {
+      phoenix.ui.toast(`Unknown timezone ${parts.at(-1)}. Use an IANA name, like Europe/London`);
       return;
     }
     const userId = parts.length > 1 ? parts[0] : mine;
