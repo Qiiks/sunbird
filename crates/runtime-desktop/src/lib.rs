@@ -86,6 +86,7 @@ use phoenix_runtime::{
    Notice,
    PageEvent,
    PageSpec,
+   Picker,
    Platform,
    Plugin,
    ShortcutSpec,
@@ -762,6 +763,18 @@ impl Platform for Desktop {
       match holding {
          Holding::Tweak(id) | Holding::Hidden(id) => holds::release(id),
       }
+   }
+
+   fn pickers(&self, picker: Picker, on: bool) {
+      match picker {
+         Picker::Emoji => emoji::unlock_wasm(on),
+         Picker::Sticker => sticker::set_wasm(on),
+      }
+   }
+
+   fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {
+      double_click::set_wasm_active(on);
+      Ok(())
    }
 
    fn themes(&self) -> Result<Vec<ThemeInfo>, LookError> {

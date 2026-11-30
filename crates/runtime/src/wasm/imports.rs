@@ -36,6 +36,7 @@ use wasmtime::component::{
 
 use crate::{
    ButtonSpec,
+   Picker,
    Choice,
    Chosen,
    Control,
@@ -57,6 +58,7 @@ use crate::{
       Guest,
       OWNED,
       Plugin,
+      actions,
       bindings::{
          exports::sunbird::plugin::{
             messages_handler::Verdict as SendVerdict,
@@ -98,6 +100,7 @@ use crate::{
          self,
          NodeData,
       },
+      picks::PickHook,
       tabs::ProfileTab,
    },
 };
@@ -745,6 +748,14 @@ impl messages::Host for Guest {
          .push(SendHook { id })
          .expect("a fresh table entry fits")
    }
+
+   fn hook_emoji_picks(&mut self, tag: u32) -> Resource<PickHook> {
+      self.hook_picks(Picker::Emoji, tag)
+   }
+
+   fn hook_sticker_picks(&mut self, tag: u32) -> Resource<PickHook> {
+      self.hook_picks(Picker::Sticker, tag)
+   }
 }
 
 impl messages::HostSendHook for Guest {
@@ -1319,6 +1330,7 @@ pub struct Node(pub(crate) Arc<Mutex<NodeData>>);
 pub enum Mounted {
    Button(u64),
    Shortcut(u64),
+   DoubleTap(u64),
    Page(u64),
 }
 
@@ -1343,6 +1355,7 @@ impl Drop for Mounted {
                platform.remove_shortcut(id);
             }
          },
+         Self::DoubleTap(id) => actions::remove_tap(id),
          Self::Page(id) => pages::close(id),
       }
    }
@@ -1671,6 +1684,15 @@ impl ui::Host for Guest {
       self
          .table
          .push(Mounted::Shortcut(id))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn add_double_tap(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {
+      let id = next_id();
+      actions::add_tap(id, &self.plugin.name, tag)?;
+      self
+         .table
+         .push(Mounted::DoubleTap(id))
          .map_err(|_| ui::UiError::Failed)
    }
 

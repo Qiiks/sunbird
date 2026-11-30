@@ -10,9 +10,11 @@ use wasmtime::component::Resource;
 use crate::wasm::{
    Guest,
    bindings::sunbird::plugin::regex::{
+      Found,
       Host,
       HostPattern,
       PatternFlags,
+      Span,
    },
 };
 
@@ -50,6 +52,29 @@ impl HostPattern for Guest {
       } else {
          pattern.regex.replace_with(&text, expand)
       }
+   }
+
+   fn find(&mut self, pattern: Resource<Pattern>, text: String) -> Vec<Found> {
+      let Ok(pattern) = self.table.get(&pattern) else {
+         return Vec::new();
+      };
+      let span = |range: std::ops::Range<usize>| {
+         Span {
+            start: u32::try_from(range.start).unwrap_or(u32::MAX),
+            end:   u32::try_from(range.end).unwrap_or(u32::MAX),
+         }
+      };
+      pattern
+         .regex
+         .find_iter(&text)
+         .take(if pattern.global { usize::MAX } else { 1 })
+         .map(|found| {
+            Found {
+               whole:  span(found.range()),
+               groups: found.captures.iter().cloned().map(|group| group.map(span)).collect(),
+            }
+         })
+         .collect()
    }
 
    fn drop(&mut self, pattern: Resource<Pattern>) -> wasmtime::Result<()> {

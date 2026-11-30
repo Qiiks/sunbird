@@ -89,6 +89,12 @@ interface ui {
       alt: bool,
    }
 
+   /// What a double tap on a message starts.
+   enum gesture {
+      reply,
+      edit,
+   }
+
    /// A node stays on screen while it is in a mounted tree, whether or not the plugin keeps its
    /// handle. Changes made during one guest call reach the screen together when it returns.
    resource node {
@@ -219,6 +225,8 @@ interface ui {
    /// Sends `press` to `tag` when `shortcut` is pressed while Discord is focused, which Discord then
    /// never sees. Desktop only.
    add-shortcut: func(tag: u32, shortcut: shortcut) -> result<mounted, ui-error>;
+   /// Asks `ui-handler.double-tapped` on each double tap on a message (double click on Desktop).
+   add-double-tap: func(tag: u32) -> result<mounted, ui-error>;
    toast: func(text: string);
    /// A banner inside Discord naming the plugin, or a system notification where Discord shows
    /// none. It closes after a few seconds unless `sticky`.
@@ -229,7 +237,7 @@ interface ui {
 
 interface ui-handler {
    use types.{snowflake, place};
-   use ui.{rendered};
+   use ui.{rendered, gesture};
    use entities.{message};
 
    variant event {
@@ -250,4 +258,6 @@ interface ui-handler {
    action-visible: func(tag: u32, message: borrow<message>) -> bool;
    /// `child` is the index of the submenu row pressed, if one was.
    on-message-action: async func(tag: u32, child: option<u32>, message: borrow<message>);
+   /// The first plugin to name a gesture has it run. Asked on Discord's UI thread on Desktop.
+   double-tapped: func(tag: u32, message: borrow<message>) -> option<gesture>;
 }

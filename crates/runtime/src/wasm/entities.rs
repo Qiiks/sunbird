@@ -23,6 +23,8 @@ use crate::wasm::{
    bindings::sunbird::plugin::entities::{
       self,
       EditError,
+      StickerFormat,
+      StickerItem,
    },
 };
 
@@ -607,6 +609,71 @@ impl entities::HostMessage for Guest {
       self.give(embeds)
    }
 
+   fn remove_embeds(
+      &mut self,
+      message: Resource<Entity>,
+      indices: Vec<u32>,
+   ) -> Result<(), EditError> {
+      self.edit_entity(&message, |message| {
+         message.edit(|object| {
+            if let Some(Json::Array(embeds)) = object.get_mut("embeds") {
+               let mut index = 0;
+               embeds.retain(|_| {
+                  let kept = !indices.iter().any(|&drop| drop as usize == index);
+                  index += 1;
+                  kept
+               });
+            }
+         })
+      })
+   }
+
+   fn sticker_items(&mut self, message: Resource<Entity>) -> Vec<StickerItem> {
+      self
+         .with_entity(&message, |message| {
+            message.read(|json| {
+               json
+                  .get("sticker_items")?
+                  .as_array()
+                  .map(|items| items.iter().filter_map(sticker_item).collect())
+            })
+         })
+         .flatten()
+         .unwrap_or_default()
+   }
+
+   fn set_sticker_items(
+      &mut self,
+      message: Resource<Entity>,
+      items: Vec<StickerItem>,
+   ) -> Result<(), EditError> {
+      #[derive(serde::Serialize)]
+      struct Item {
+         id:          String,
+         name:        String,
+         format_type: u8,
+      }
+
+      let items = items
+         .into_iter()
+         .map(|item| {
+            let format_type = match item.format {
+               StickerFormat::Png => 1,
+               StickerFormat::Apng => 2,
+               StickerFormat::Lottie => 3,
+               StickerFormat::Gif => 4,
+            };
+            Item {
+               id: item.id.to_string(),
+               name: item.name,
+               format_type,
+            }
+         })
+         .collect::<Vec<_>>();
+      let items = serde_json::to_value(items).unwrap_or(Json::Null);
+      self.edit_entity(&message, |message| message.set("sticker_items", items))
+   }
+
    fn attachments(&mut self, message: Resource<Entity>) -> Vec<Resource<Entity>> {
       let attachments = self
          .with_entity(&message, |message| message.each("attachments", &[]))
@@ -740,4 +807,20 @@ pub fn channels(root: &Entity, name: &str) -> Vec<Entity> {
       },
       _ => Vec::new(),
    }
+}
+
+/// A `sticker_items` entry, whose id Discord sends as a string.
+fn sticker_item(item: &Json) -> Option<StickerItem> {
+   let format = match item.get("format_type")?.as_u64()? {
+      1 => StickerFormat::Png,
+      2 => StickerFormat::Apng,
+      3 => StickerFormat::Lottie,
+      4 => StickerFormat::Gif,
+      _ => return None,
+   };
+   Some(StickerItem {
+      id: item.get("id")?.as_str()?.parse().ok()?,
+      name: item.get("name")?.as_str()?.to_owned(),
+      format,
+   })
 }

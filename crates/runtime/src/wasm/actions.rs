@@ -19,6 +19,7 @@ use wasmtime::component::{
 
 use crate::{
    ChoiceSpec,
+   Gesture,
    IconSpec,
    WasmAction,
    wasm::{
@@ -155,6 +156,60 @@ fn registered(id: u64) -> Option<(String, u32)> {
       .iter()
       .find(|registration| registration.action.id == id)
       .map(|registration| (registration.action.plugin.clone(), registration.tag))
+}
+
+/// Plugins asking about double taps, as `(plugin, tag)` by mount id.
+static TAPS: Mutex<Vec<(u64, String, u32)>> = Mutex::new(Vec::new());
+
+pub(crate) fn add_tap(id: u64, plugin: &str, tag: u32) -> Result<(), ui::UiError> {
+   let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+   let first = lock(&TAPS).is_empty();
+   if first {
+      platform.double_taps(true).map_err(refusal)?;
+   }
+   lock(&TAPS).push((id, plugin.to_owned(), tag));
+   Ok(())
+}
+
+pub(crate) fn remove_tap(id: u64) {
+   let last = {
+      let mut taps = lock(&TAPS);
+      taps.retain(|(tap, ..)| *tap != id);
+      taps.is_empty()
+   };
+   if last && let Some(platform) = crate::platform() {
+      let _ = platform.double_taps(false);
+   }
+}
+
+#[must_use]
+pub fn double_tapped(message: &str) -> Option<Gesture> {
+   let host = host()?;
+   let taps = lock(&TAPS).clone();
+   let lease = lease_of(message);
+   let gesture = taps.into_iter().find_map(|(_, name, tag)| {
+      let plugin = host.plugin(&name)?;
+      let root = lease.root();
+      host
+         .blocking(&plugin, async |accessor, exports| {
+            let Some(handler) = exports.ui.as_ref() else {
+               return Ok(None);
+            };
+            let message = accessor.with(|mut access| access.get().table.push(root))?;
+            let borrowed = Resource::new_borrow(message.rep());
+            let gesture = handler.call_double_tapped(accessor, tag, borrowed).await;
+            accessor.with(|mut access| access.get().table.delete(message))?;
+            gesture
+         })
+         .flatten()
+   });
+   lease.end();
+   gesture.map(|gesture| {
+      match gesture {
+         ui::Gesture::Reply => Gesture::Reply,
+         ui::Gesture::Edit => Gesture::Edit,
+      }
+   })
 }
 
 fn lease_of(message: &str) -> Lease {

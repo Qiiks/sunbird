@@ -279,7 +279,7 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
       Handler {
          export:  "ui-handler",
          grant:   None,
-         methods: &["ui_event", "render", "action_visible", "message_action"],
+         methods: &["ui_event", "render", "action_visible", "message_action", "double_tapped"],
          items:   quote! {
             async fn ui_event(
                _tag: Tag,
@@ -304,6 +304,14 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
                _child: Option<u32>,
                _message: &#imports::entities::Message,
             ) {
+            }
+
+            /// What a double tap on `message` starts, if this plugin decides it.
+            fn double_tapped(
+               _tag: Tag,
+               _message: &#imports::entities::Message,
+            ) -> Option<#imports::ui::Gesture> {
+               None
             }
          },
          forward: quote! {
@@ -337,6 +345,13 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
                      return;
                   };
                   <#ty as Plugin>::message_action(tag, child, message).await;
+               }
+
+               fn double_tapped(
+                  tag: u32,
+                  message: &#imports::entities::Message,
+               ) -> Option<#imports::ui::Gesture> {
+                  <#ty as Plugin>::double_tapped(Tag::try_from(tag).ok()?, message)
                }
             }
          },
@@ -494,7 +509,7 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
       Handler {
          export:  "messages-handler",
          grant:   Some(("messages", messages)),
-         methods: &["send"],
+         methods: &["send", "emoji_picked", "sticker_picked"],
          items:   quote! {
             fn send(
                _tag: Tag,
@@ -502,6 +517,20 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
                _place: #imports::types::Place,
             ) -> #handlers::messages_handler::Verdict {
                #handlers::messages_handler::Verdict::Keep
+            }
+
+            /// Text for the message box in place of Discord's own pick.
+            fn emoji_picked(
+               _tag: Tag,
+               _emoji: u64,
+               _place: #imports::types::Place,
+            ) -> Option<String> {
+               None
+            }
+
+            /// Whether this plugin takes the pick, so Discord sends nothing.
+            fn sticker_picked(_tag: Tag, _sticker: u64, _place: #imports::types::Place) -> bool {
+               false
             }
          },
          forward: quote! {
@@ -515,6 +544,23 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
                      return #handlers::messages_handler::Verdict::Keep;
                   };
                   <#ty as Plugin>::send(tag, text, place)
+               }
+
+               fn on_emoji_pick(
+                  tag: u32,
+                  emoji: u64,
+                  place: #imports::types::Place,
+               ) -> Option<String> {
+                  <#ty as Plugin>::emoji_picked(Tag::try_from(tag).ok()?, emoji, place)
+               }
+
+               fn on_sticker_pick(
+                  tag: u32,
+                  sticker: u64,
+                  place: #imports::types::Place,
+               ) -> bool {
+                  Tag::try_from(tag)
+                     .is_ok_and(|tag| <#ty as Plugin>::sticker_picked(tag, sticker, place))
                }
             }
          },

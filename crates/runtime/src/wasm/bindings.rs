@@ -15,6 +15,7 @@ wasmtime::component::bindgen!({
       "sunbird:plugin/entities.user": crate::wasm::entities::Entity,
       "sunbird:plugin/gateway.payload": crate::wasm::imports::Payload,
       "sunbird:plugin/gateway.subscription": crate::wasm::imports::Subscription,
+      "sunbird:plugin/messages.pick-hook": crate::wasm::picks::PickHook,
       "sunbird:plugin/messages.send-hook": crate::wasm::imports::SendHook,
       "sunbird:plugin/regex.pattern": crate::wasm::regex::Pattern,
       "sunbird:plugin/tweaks.held": crate::wasm::imports::Held,

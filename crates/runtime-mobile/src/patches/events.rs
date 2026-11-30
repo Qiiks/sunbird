@@ -180,7 +180,7 @@ impl Patches {
          }
          return true;
       }
-      if self.pickers > 0
+      if self.takes_emoji()
          && event == Prop::PRESS.key()
          && let Some(id) = self
             .mirror
@@ -197,7 +197,7 @@ impl Patches {
          });
          return true;
       }
-      if self.sticker_picks > 0
+      if self.takes_stickers()
          && event == Prop::PRESS.key()
          && let Some(id) = self
             .mirror

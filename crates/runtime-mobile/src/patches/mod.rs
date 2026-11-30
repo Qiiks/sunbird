@@ -11,6 +11,7 @@
 //!   on a worker, and their results reach the screen as follow-up batches.
 
 mod aids;
+pub mod double_tap;
 pub mod banners;
 pub mod commands;
 mod emoji;
@@ -412,6 +413,10 @@ struct Patches {
    interceptors:   usize,
    pickers:        usize,
    sticker_picks:  usize,
+   /// Whether a wasm plugin takes emoji presses.
+   wasm_emoji:     bool,
+   /// Whether a wasm plugin takes sticker presses.
+   wasm_stickers:  bool,
    event_hooks:    Vec<EventHookMeta>,
    node_watchers:  Vec<NodeWatcher>,
    prop_rules:     Vec<PropPatch>,
@@ -713,8 +718,11 @@ pub fn set_emoji_pickers(count: usize) {
    if count > 0 {
       ACTIVE.store(true, Ordering::Release);
    }
-   patches().pickers = count;
-   emoji::unlock(count > 0);
+   let mut state = patches();
+   state.pickers = count;
+   let unlocked = state.takes_emoji();
+   drop(state);
+   emoji::unlock(unlocked);
 }
 
 /// How many `onStickerPick` handlers plugins hold, so sticker presses in the
@@ -724,6 +732,31 @@ pub fn set_sticker_pickers(count: usize) {
       ACTIVE.store(true, Ordering::Release);
    }
    patches().sticker_picks = count;
+}
+
+/// Whether a wasm plugin takes `picker`'s presses.
+pub fn set_wasm_picker(picker: phoenix_runtime::Picker, on: bool) {
+   if on {
+      ACTIVE.store(true, Ordering::Release);
+   }
+   let mut state = patches();
+   match picker {
+      phoenix_runtime::Picker::Emoji => state.wasm_emoji = on,
+      phoenix_runtime::Picker::Sticker => state.wasm_stickers = on,
+   }
+   let unlocked = state.takes_emoji();
+   drop(state);
+   emoji::unlock(unlocked);
+}
+
+impl Patches {
+   const fn takes_emoji(&self) -> bool {
+      self.pickers > 0 || self.wasm_emoji
+   }
+
+   const fn takes_stickers(&self) -> bool {
+      self.sticker_picks > 0 || self.wasm_stickers
+   }
 }
 
 /// Drops everything `plugin` added.

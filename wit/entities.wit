@@ -60,6 +60,19 @@ interface entities {
       set-flags: func(value: u64) -> result<_, edit-error>;
    }
 
+   enum sticker-format {
+      png,
+      apng,
+      lottie,
+      gif,
+   }
+
+   record sticker-item {
+      id: snowflake,
+      name: string,
+      format: sticker-format,
+   }
+
    resource message {
       id: func() -> option<snowflake>;
       channel: func() -> option<snowflake>;
@@ -71,6 +84,10 @@ interface entities {
       set-flags: func(value: u64) -> result<_, edit-error>;
       nonce: func() -> option<string>;
       embeds: func() -> list<embed>;
+      /// Drops the embeds at `indices` of `embeds`.
+      remove-embeds: func(indices: list<u32>) -> result<_, edit-error>;
+      sticker-items: func() -> list<sticker-item>;
+      set-sticker-items: func(items: list<sticker-item>) -> result<_, edit-error>;
       attachments: func() -> list<attachment>;
       /// The message this one replies to, as Discord embeds it.
       referenced: func() -> option<message>;

@@ -61,6 +61,7 @@ pub use platform::{
    ChoiceSpec,
    Decoration,
    Face,
+   Gesture,
    Glyph,
    Here,
    Holding,
@@ -75,6 +76,7 @@ pub use platform::{
    PageKind,
    PageNode,
    PageSpec,
+   Picker,
    Piece,
    Space,
    TextStyle,
@@ -490,6 +492,26 @@ pub fn wasm_decorate_with(decorator: u64, id: u64) -> Option<Rendered> {
 #[must_use]
 pub fn wasm_action_visible(action: u64, message: &str) -> bool {
    wasm::actions::visible(action, message)
+}
+
+/// What a wasm plugin puts in the message box for a press on custom emoji
+/// `emoji` in the picker, `None` to let Discord handle it. Blocks.
+#[must_use]
+pub fn wasm_emoji_pick(emoji: u64, channel: Option<u64>) -> Option<String> {
+   wasm::picks::emoji(emoji, channel)
+}
+
+/// Whether a wasm plugin took the pick of sticker `sticker`. Blocks.
+#[must_use]
+pub fn wasm_sticker_pick(sticker: u64, channel: Option<u64>) -> bool {
+   wasm::picks::sticker(sticker, channel)
+}
+
+/// What the wasm plugins asking about double taps start on `message`, the
+/// message's JSON. Blocks on each plugin in turn.
+#[must_use]
+pub fn wasm_double_tap(message: &str) -> Option<Gesture> {
+   wasm::actions::double_tapped(message)
 }
 
 /// Passes what the user did on wasm page `page` to the plugin that opened it.

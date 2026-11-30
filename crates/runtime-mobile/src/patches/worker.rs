@@ -48,6 +48,7 @@ use crate::{
       aids::message_id,
       banners,
       banners::BannerSpec,
+      double_tap,
       commands,
       emoji,
       menu::{
@@ -329,11 +330,7 @@ pub fn run(job: Job) -> Vec<Op> {
             frame,
          )
       },
-      Job::NodeCreated { watchers, info } => {
-         callback(|engine| {
-            view::node_created(engine, &watchers, &info);
-         })
-      },
+      Job::NodeCreated { watchers, info } => node_created(&watchers, &info),
       Job::ShowBanner(spec) => patches().show_banner(spec),
       Job::FlushBanners => patches().flush_banners(),
       Job::DismissBanner(id) => banners::dismiss(id),
@@ -350,6 +347,13 @@ pub fn run(job: Job) -> Vec<Op> {
          callback: id,
       } => callback(|engine| mount_callback(engine, mount, id)),
    }
+}
+
+fn node_created(watchers: &[u64], info: &NodeInfo) -> Vec<Op> {
+   if watchers.contains(&double_tap::ID) {
+      double_tap::sheet_opened(info);
+   }
+   callback(|engine| view::node_created(engine, watchers, info))
 }
 
 fn callback(call: impl FnOnce(&Engine)) -> Vec<Op> {
@@ -520,6 +524,10 @@ fn view_event(
    frame: Option<Vec<u8>>,
 ) -> Vec<Op> {
    let context = message_id.map(|id| press_context(&Place::Message(id.to_owned())));
+   let message = context.as_ref().and_then(|context| context.message.as_deref());
+   if message.is_some_and(|message| double_tap::tapped(node, event, payload, message)) {
+      return Vec::new();
+   }
    let consumed = phoenix_runtime::engine().is_some_and(|engine| {
       view::view_event(
          &engine,

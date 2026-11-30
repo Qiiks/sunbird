@@ -20,6 +20,7 @@ pub mod endpoint;
 pub mod entities;
 pub mod imports;
 pub mod pages;
+pub mod picks;
 pub mod regex;
 pub mod tabs;
 

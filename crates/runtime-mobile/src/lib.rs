@@ -297,6 +297,15 @@ impl Platform for Mobile {
       }
    }
 
+   fn pickers(&self, picker: phoenix_runtime::Picker, on: bool) {
+      patches::set_wasm_picker(picker, on);
+   }
+
+   fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {
+      patches::double_tap::set(on);
+      Ok(())
+   }
+
    #[cfg(target_os = "android")]
    fn import_font(&self, plugin: &str) -> Result<bool, phoenix_runtime::LookError> {
       fonts::import(plugin).map_err(phoenix_runtime::LookError::Failed)

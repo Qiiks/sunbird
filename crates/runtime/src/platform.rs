@@ -348,6 +348,20 @@ pub enum Look {
    Fonts { main: String, mono: String },
 }
 
+/// A picker under the message box whose presses plugins take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picker {
+   Emoji,
+   Sticker,
+}
+
+/// What a double tap on a message starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gesture {
+   Reply,
+   Edit,
+}
+
 /// What a phone draws in place of gg sans.
 #[derive(Clone, Copy, Debug)]
 pub enum Face {
@@ -545,6 +559,15 @@ pub trait Platform: Sync {
    }
 
    fn let_go(&self, _holding: Holding) {}
+
+   /// Turns double taps on messages on or off. On, each reaches [`crate::wasm_double_tap`].
+   fn double_taps(&self, _on: bool) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Whether wasm plugins take `picker`'s presses, through
+   /// [`crate::wasm_emoji_pick`] and [`crate::wasm_sticker_pick`].
+   fn pickers(&self, _picker: Picker, _on: bool) {}
 
    fn themes(&self) -> Result<Vec<ThemeInfo>, LookError> {
       Err(LookError::NotOnThisPlatform)
