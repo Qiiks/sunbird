@@ -85,6 +85,46 @@ pub enum Tweak {
    SpotifyKeepActivityWhenIdle,
 }
 
+/// Where a wasm plugin's decorator draws, and what an item's id names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decoration {
+   /// Under a message's content, by message id.
+   MessageContent,
+   /// After a message's timestamp, by message id.
+   MessageHeader,
+   /// After a name in the member and DM lists, by user id.
+   MemberName,
+   /// After the author's name in message headers, by user id.
+   AuthorName,
+   /// Before a channel's name, by channel id.
+   ChannelStart,
+   /// At a channel row's end, by channel id.
+   ChannelEnd,
+   /// A row of a server's tooltip, by server id.
+   ServerTooltip,
+}
+
+/// An icon a decoration draws, filled with `color` (32-bit ARGB). Phones show
+/// `uri` as it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Glyph {
+   /// SVG sources, one unless it animates.
+   pub frames:   Vec<String>,
+   pub frame_ms: u32,
+   pub color:    Option<u32>,
+   pub uri:      Option<String>,
+}
+
+/// What one wasm decorator drew for one item. Colors are 32-bit ARGB.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rendered {
+   pub priority: i32,
+   pub text:     String,
+   pub color:    Option<u32>,
+   pub tint:     Option<u32>,
+   pub icons:    Vec<Glyph>,
+}
+
 /// A hold a platform handed out, which it takes back by the same value.
 #[derive(Clone, Copy, Debug)]
 pub enum Holding {
@@ -251,4 +291,8 @@ pub trait Platform: Sync {
    }
 
    fn let_go(&self, _holding: Holding) {}
+
+   /// Forgets what wasm decorators drew at `decoration` for `id`, or for
+   /// every item, and draws it again.
+   fn redecorate(&self, _decoration: Decoration, _id: Option<u64>) {}
 }

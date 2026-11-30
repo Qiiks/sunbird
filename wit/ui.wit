@@ -78,18 +78,10 @@ interface ui {
       failed,
    }
 
-   /// Rows are asked for through `ui-handler.render-row` as they scroll into view.
-   resource virtual-list {
-      constructor(tag: u32, count: u32, row-height: u32);
-      set-count: func(count: u32);
-      refresh: func();
-   }
-
    /// A node stays on screen while it is in a mounted tree, whether or not the plugin keeps its
    /// handle. Changes made during one guest call reach the screen together when it returns.
    resource node {
       create: static func(tag: u32, component: component) -> result<node, ui-error>;
-      %list: static func(tag: u32, rows: borrow<virtual-list>) -> node;
       update: func(component: component) -> result<_, ui-error>;
       insert: func(child: borrow<node>, before: option<borrow<node>>);
       remove: func(child: borrow<node>);
@@ -97,20 +89,69 @@ interface ui {
    }
 
    enum slot { composer-actions, header-actions, server-list, settings-page }
-   enum decoration { message-content, message-header, member-name }
+
+   /// 0xAARRGGBB.
+   type argb = u32;
+
+   record frames {
+      svgs: list<string>,
+      frame-ms: u32,
+   }
+
+   variant glyph-art {
+      svg(string),
+      /// Up to 60, looped. Desktop animates them in channel decorations and shows the frame due
+      /// elsewhere.
+      frames(frames),
+   }
+
+   /// An icon a decoration draws, its shape filled with `color`. Phones draw no SVG and show
+   /// `uri` (PNG, WebP or `data:`) as it is.
+   record glyph {
+      art: glyph-art,
+      color: option<argb>,
+      uri: option<string>,
+   }
+
+   /// What a decorator draws for one item. `icons` show where the client draws icons (member,
+   /// author and channel decorations, server tooltips), and `text` elsewhere.
+   record rendered {
+      text: string,
+      color: option<argb>,
+      /// Under a message's content, also the color of its author and text.
+      tint: option<argb>,
+      icons: list<glyph>,
+   }
+
+   /// Where a decorator draws, and what its items' `id` names.
+   enum decoration {
+      /// A line under a message's content. The id is the message's.
+      message-content,
+      /// After a message's timestamp, on phones. Desktop draws it under the content.
+      message-header,
+      /// After a name in the member and DM lists. The id is the user's.
+      member-name,
+      /// After the author's name in message headers. The id is the user's.
+      author-name,
+      /// Before a channel's name in the channel list, on Desktop. The id is the channel's.
+      channel-start,
+      /// At the channel row's end, on Desktop.
+      channel-end,
+      /// A row at the bottom of a server's tooltip, on Desktop. The id is the server's.
+      server-tooltip,
+   }
 
    /// Dropping it takes the UI down.
    resource mounted;
 
-   /// Rendered per item through `ui-handler.render`, cached until `invalidate`.
+   /// Draws through `ui-handler.render` per item, kept until `invalidate`. Dropping it takes its
+   /// drawings down.
    resource decorator {
+      /// Asks again for `id`, or for every item without one.
       invalidate: func(id: option<snowflake>);
    }
 
    mount: func(slot: slot, root: borrow<node>) -> result<mounted, ui-error>;
-   /// Closing it sends `dismissed` to `root`.
-   popout: func(anchor: borrow<node>, root: borrow<node>) -> result<mounted, ui-error>;
-   sheet: func(title: string, root: borrow<node>) -> mounted;
    decorate: func(tag: u32, where: decoration, priority: s32) -> result<decorator, ui-error>;
 
    /// The channel open on screen, which composer and header buttons act on.
@@ -124,7 +165,7 @@ interface ui {
 
 interface ui-handler {
    use types.{snowflake, place};
-   use ui.{node};
+   use ui.{rendered};
 
    variant event {
       press,
@@ -134,13 +175,8 @@ interface ui-handler {
       dismissed,
    }
 
-   record item {
-      place: place,
-      id: snowflake,
-      author: option<snowflake>,
-   }
-
    on-event: async func(tag: u32, event: event, place: place);
-   render: func(tag: u32, item: item) -> option<node>;
-   render-row: func(tag: u32, index: u32) -> node;
+   /// Runs off Discord's UI threads but blocks a drawing worker, so it answers from what the plugin
+   /// already knows and calls `decorator.invalidate` once it learns more.
+   render: func(tag: u32, id: snowflake) -> option<rendered>;
 }

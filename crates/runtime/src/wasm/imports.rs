@@ -1391,9 +1391,6 @@ impl Guest {
    }
 }
 
-pub struct VirtualList;
-pub struct Decorator;
-
 const fn kind_of(component: &ui::Component) -> u8 {
    match component {
       ui::Component::Row(_) => 0,
@@ -1470,17 +1467,6 @@ impl ui::HostNode for Guest {
          .map_err(|_| ui::UiError::NotOnThisPlatform)
    }
 
-   fn list(&mut self, tag: u32, _rows: Resource<VirtualList>) -> Resource<Node> {
-      self
-         .table
-         .push(Node {
-            tag,
-            component: ui::Component::Divider,
-            mounted: None,
-         })
-         .expect("a fresh table entry fits")
-   }
-
    fn update(&mut self, node: Resource<Node>, component: ui::Component) -> Result<(), ui::UiError> {
       self.allowed(&component)?;
       let node = self
@@ -1517,36 +1503,9 @@ impl ui::HostNode for Guest {
    }
 }
 
-impl ui::HostVirtualList for Guest {
-   fn new(&mut self, _tag: u32, _count: u32, _row_height: u32) -> Resource<VirtualList> {
-      self
-         .table
-         .push(VirtualList)
-         .expect("a fresh table entry fits")
-   }
-
-   fn set_count(&mut self, _list: Resource<VirtualList>, _count: u32) {}
-
-   fn refresh(&mut self, _list: Resource<VirtualList>) {}
-
-   fn drop(&mut self, list: Resource<VirtualList>) -> wasmtime::Result<()> {
-      self.table.delete(list)?;
-      Ok(())
-   }
-}
-
 impl ui::HostMounted for Guest {
    fn drop(&mut self, mounted: Resource<Mounted>) -> wasmtime::Result<()> {
       self.table.delete(mounted)?;
-      Ok(())
-   }
-}
-
-impl ui::HostDecorator for Guest {
-   fn invalidate(&mut self, _decorator: Resource<Decorator>, _id: Option<u64>) {}
-
-   fn drop(&mut self, decorator: Resource<Decorator>) -> wasmtime::Result<()> {
-      self.table.delete(decorator)?;
       Ok(())
    }
 }
@@ -1584,28 +1543,13 @@ impl ui::Host for Guest {
          .map_err(|_| ui::UiError::NotOnThisPlatform)
    }
 
-   fn popout(
-      &mut self,
-      _anchor: Resource<Node>,
-      _root: Resource<Node>,
-   ) -> Result<Resource<Mounted>, ui::UiError> {
-      Err(ui::UiError::NotOnThisPlatform)
-   }
-
-   fn sheet(&mut self, _title: String, _root: Resource<Node>) -> Resource<Mounted> {
-      self
-         .table
-         .push(Mounted { id: next_id() })
-         .expect("a fresh table entry fits")
-   }
-
    fn decorate(
       &mut self,
-      _tag: u32,
-      _decoration: ui::Decoration,
-      _priority: i32,
-   ) -> Result<Resource<Decorator>, ui::UiError> {
-      Err(ui::UiError::NotOnThisPlatform)
+      tag: u32,
+      decoration: ui::Decoration,
+      priority: i32,
+   ) -> Result<Resource<crate::wasm::decorations::Decorator>, ui::UiError> {
+      self.add_decorator(tag, decoration, priority)
    }
 
    fn current_place(&mut self) -> Place {

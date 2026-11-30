@@ -279,7 +279,7 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
       Handler {
          export:  "ui-handler",
          grant:   None,
-         methods: &["ui_event", "render", "render_row"],
+         methods: &["ui_event", "render"],
          items:   quote! {
             async fn ui_event(
                _tag: Tag,
@@ -288,16 +288,9 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
             ) {
             }
 
-            fn render(
-               _tag: Tag,
-               _item: #handlers::ui_handler::Item,
-            ) -> Option<#imports::ui::Node> {
+            /// What a decorator draws for item `id`.
+            fn render(_tag: Tag, _id: u64) -> Option<#imports::ui::Rendered> {
                None
-            }
-
-            /// Only called for a list the plugin made.
-            fn render_row(_tag: Tag, _index: u32) -> #imports::ui::Node {
-               unreachable!("a row of a list the plugin never made")
             }
          },
          forward: quote! {
@@ -313,18 +306,8 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
                   <#ty as Plugin>::ui_event(tag, event, place).await;
                }
 
-               fn render(tag: u32, item: #handlers::ui_handler::Item) -> Option<#imports::ui::Node> {
-                  let Ok(tag) = Tag::try_from(tag) else {
-                     return None;
-                  };
-                  <#ty as Plugin>::render(tag, item)
-               }
-
-               fn render_row(tag: u32, index: u32) -> #imports::ui::Node {
-                  let Ok(tag) = Tag::try_from(tag) else {
-                     unreachable!("a row of a list the plugin never made");
-                  };
-                  <#ty as Plugin>::render_row(tag, index)
+               fn render(tag: u32, id: u64) -> Option<#imports::ui::Rendered> {
+                  <#ty as Plugin>::render(Tag::try_from(tag).ok()?, id)
                }
             }
          },

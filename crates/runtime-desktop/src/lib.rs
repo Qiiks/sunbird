@@ -72,6 +72,7 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_runtime::{
    ButtonSpec,
+   Decoration,
    Error,
    Holding,
    IconSpec,
@@ -900,6 +901,21 @@ impl Platform for Desktop {
       } else {
          ", GET /ui, POST /ui/devtools, POST /ui/{choose,sheet}, GET /health, POST /commands, GET \
           /themes/tokens, POST /themes/reload, GET /themes/quick-css, POST /themes/quick-css"
+      }
+   }
+
+   fn redecorate(&self, decoration: Decoration, id: Option<u64>) {
+      match decoration {
+         Decoration::MessageContent | Decoration::MessageHeader => accessories::redecorate(id),
+         Decoration::ServerTooltip => server_tooltip::redecorate(id),
+         Decoration::MemberName
+         | Decoration::AuthorName
+         | Decoration::ChannelStart
+         | Decoration::ChannelEnd => {
+            if let Some(place) = members::Place::of(decoration) {
+               place.decorations().redecorate(id);
+            }
+         },
       }
    }
 }

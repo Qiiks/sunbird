@@ -58,12 +58,15 @@ pub mod update;
 
 pub use platform::{
    ButtonSpec,
+   Decoration,
+   Glyph,
    Here,
    Holding,
    IconSpec,
    MountSlot,
    Notice,
    Platform,
+   Rendered,
    Tweak,
    UiRefusal,
 };
@@ -473,6 +476,31 @@ pub fn wasm_on_send(text: String, channel: Option<&str>) -> Option<String> {
    {
       let _ = channel;
       Some(text)
+   }
+}
+
+/// Whether a wasm plugin draws at `decoration`.
+#[must_use]
+pub fn wasm_decorates(decoration: Decoration) -> bool {
+   #[cfg(not(target_os = "ios"))]
+   return wasm::decorations::active(decoration);
+   #[cfg(target_os = "ios")]
+   {
+      let _ = decoration;
+      false
+   }
+}
+
+/// What every wasm decorator at `decoration` draws for `id`, by priority.
+/// Blocks on each plugin, so call it off Discord's UI threads.
+#[must_use]
+pub fn wasm_decorate(decoration: Decoration, id: u64) -> Vec<Rendered> {
+   #[cfg(not(target_os = "ios"))]
+   return wasm::decorations::render(decoration, id);
+   #[cfg(target_os = "ios")]
+   {
+      let _ = (decoration, id);
+      Vec::new()
    }
 }
 

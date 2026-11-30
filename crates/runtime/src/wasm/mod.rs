@@ -13,6 +13,7 @@
 //! - Grants are the WIT interfaces the component imports.
 
 mod bindings;
+pub mod decorations;
 pub mod endpoint;
 pub mod entities;
 pub mod imports;
