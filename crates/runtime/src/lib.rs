@@ -836,7 +836,12 @@ pub fn uninstall(name: &str) -> Result<Uninstalled, Error> {
       std::fs::remove_file(&file).map_err(io_error(&file))?;
       host.unload(name);
       update::discard_staged(&state.home, name)?;
-      return Ok(Uninstalled::Removed);
+      let Some(bundled) = host.bundled(name) else {
+         return Ok(Uninstalled::Removed);
+      };
+      let choices = wasm::choices(&state.choices_path(), name);
+      host.load(name, bundled.to_vec(), choices).map_err(Error::Wasm)?;
+      return Ok(Uninstalled::RestoredBundled);
    }
    let file = state.plugins_dir().join(format!("{name}.js"));
    std::fs::remove_file(&file).map_err(io_error(&file))?;
