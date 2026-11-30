@@ -67,6 +67,7 @@ pub struct ButtonSpec {
 pub enum UiRefusal {
    NotOnThisPlatform,
    NotFoundInThisBuild,
+   Failed,
 }
 
 /// What the user has open.

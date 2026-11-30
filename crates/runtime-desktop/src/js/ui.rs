@@ -2570,7 +2570,7 @@ pub fn intercept_send_body(engine: &Engine, channel_id: &str, body: &[u8]) -> Re
       let commanded = ctx
          .userdata::<Desktop<'_>>()
          .is_some_and(|registry| !registry.commands.borrow().is_empty());
-      if !hooked && !commanded {
+      if !hooked && !commanded && !phoenix_runtime::wasm_intercepts_sends() {
          return RequestAction::Pass;
       }
       let Ok(mut payload) = serde_json::from_slice::<serde_json::Value>(body) else {
@@ -2592,7 +2592,9 @@ pub fn intercept_send_body(engine: &Engine, channel_id: &str, body: &[u8]) -> Re
          Outcome::Nothing => return RequestAction::Drop,
          Outcome::Send(text) => text,
       };
-      let Some(value) = intercept_text(&ctx, channel_id, value) else {
+      let Some(value) = intercept_text(&ctx, channel_id, value)
+         .and_then(|value| phoenix_runtime::wasm_on_send(value, Some(channel_id)))
+      else {
          return RequestAction::Drop;
       };
       if value == original {

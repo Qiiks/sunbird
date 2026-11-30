@@ -47,10 +47,12 @@ use phoenix_runtime::update::{
 };
 use phoenix_runtime::{
    Error,
+   Here,
    Notice,
    Platform,
    Plugin,
    Started,
+   UiRefusal,
    discord::{
       Authorization,
       DiscordError,
@@ -243,6 +245,24 @@ impl Platform for Mobile {
 
    fn toast(&self, message: &str) {
       let _ = picker::toast(message);
+   }
+
+   fn here(&self) -> Here {
+      patches::here()
+   }
+
+   fn copy(&self, text: &str) -> Result<(), UiRefusal> {
+      picker::copy(text).map_err(|err| {
+         log::warn!("copy: {err}");
+         UiRefusal::Failed
+      })
+   }
+
+   fn open_url(&self, url: &str) -> Result<(), UiRefusal> {
+      picker::open(url).map_err(|err| {
+         log::warn!("open {url}: {err}");
+         UiRefusal::Failed
+      })
    }
 
    fn notify(&self, notice: Notice<'_>) {

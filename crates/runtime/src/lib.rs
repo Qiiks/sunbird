@@ -384,6 +384,27 @@ fn wasm_owner(name: &str) -> Option<&'static wasm::Host> {
    wasm::host().filter(|host| host.owns(name))
 }
 
+/// Whether a wasm plugin wants to see outgoing messages.
+#[must_use]
+pub fn wasm_intercepts_sends() -> bool {
+   #[cfg(not(target_os = "ios"))]
+   return wasm::imports::intercepts_sends();
+   #[cfg(target_os = "ios")]
+   false
+}
+
+/// `text` after the wasm send hooks, or `None` when one drops the send.
+#[must_use]
+pub fn wasm_on_send(text: String, channel: Option<&str>) -> Option<String> {
+   #[cfg(not(target_os = "ios"))]
+   return wasm::imports::on_send(text, channel);
+   #[cfg(target_os = "ios")]
+   {
+      let _ = channel;
+      Some(text)
+   }
+}
+
 /// Redraws the platform's settings pages.
 pub fn refresh_settings() {
    if let Some(platform) = platform() {

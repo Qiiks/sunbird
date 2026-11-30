@@ -70,11 +70,15 @@ use std::{
 
 use phoenix_hook::image::Image;
 use phoenix_runtime::{
+   ButtonSpec,
    Error,
+   IconSpec,
+   MountSlot,
    Notice,
    Platform,
    Plugin,
    Started,
+   UiRefusal,
    discord::{
       Authorization,
       DiscordError,
@@ -100,6 +104,7 @@ use rquickjs::{
    Object,
 };
 
+use crate::composer::buttons;
 use crate::os::{
    DesktopOs,
    Os,
@@ -559,6 +564,56 @@ impl Platform for Desktop {
                }
             },
          }
+      })
+   }
+
+   fn mount_button(
+      &self,
+      _plugin: &str,
+      slot: MountSlot,
+      id: u64,
+      button: &ButtonSpec,
+   ) -> Result<(), UiRefusal> {
+      let MountSlot::ComposerActions = slot else {
+         return Err(UiRefusal::NotOnThisPlatform);
+      };
+      if !buttons::hooked() {
+         return Err(UiRefusal::NotFoundInThisBuild);
+      }
+      self.update_button(id, button);
+      Ok(())
+   }
+
+   fn update_button(&self, id: u64, button: &ButtonSpec) {
+      const ACCENT: u32 = 0xFF58_65F2;
+
+      let icon = match &button.icon {
+         Some(IconSpec::Svg(svg)) => icons::register(svg),
+         Some(IconSpec::Mana(_) | IconSpec::Url(_)) | None => None,
+      };
+      buttons::set(buttons::Button {
+         id,
+         label: button.label.clone(),
+         tint: button.active.then_some(ACCENT),
+         icon,
+      });
+   }
+
+   fn unmount(&self, id: u64) {
+      buttons::remove(&[id]);
+   }
+
+   fn copy(&self, text: &str) -> Result<(), UiRefusal> {
+      phoenix_ui_desktop::copy(text).map_err(|err| {
+         log::warn!("copy: {err}");
+         UiRefusal::Failed
+      })
+   }
+
+   fn open_url(&self, url: &str) -> Result<(), UiRefusal> {
+      phoenix_ui_desktop::open_url(url).map_err(|err| {
+         log::warn!("open {url}: {err}");
+         UiRefusal::Failed
       })
    }
 

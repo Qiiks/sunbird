@@ -401,7 +401,10 @@ impl Patches {
    /// The composer input when `event` on `node` sends a message and a plugin
    /// wants to see it first.
    fn sending(&self, node: i32, event: Key) -> Option<i32> {
-      if self.commands.is_empty() && self.interceptors == 0 {
+      if self.commands.is_empty()
+         && self.interceptors == 0
+         && !phoenix_runtime::wasm_intercepts_sends()
+      {
          return None;
       }
       let (input, _) = self.mirror.composer()?;

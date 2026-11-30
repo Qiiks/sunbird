@@ -488,6 +488,16 @@ fn patches() -> MutexGuard<'static, Patches> {
    PATCHES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The channel on screen and the signed-in user, from Phoenix's store.
+pub fn here() -> phoenix_runtime::Here {
+   let context = worker::press_context(&Place::Screen);
+   phoenix_runtime::Here {
+      channel: context.channel_id,
+      guild:   None,
+      me:      context.current_user_id,
+   }
+}
+
 /// Hooks the UI bridge and starts the worker that runs plugin callbacks.
 pub fn start() {
    let Some(receiver) = take_jobs() else {

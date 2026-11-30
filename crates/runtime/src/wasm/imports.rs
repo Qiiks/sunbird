@@ -703,23 +703,17 @@ impl messages::HostSendHook for Guest {
    }
 }
 
-/// What the send interceptors made of a message.
-pub enum Sent {
-   Keep,
-   Drop,
-   Replace(String),
-}
-
 /// Whether any wasm plugin intercepts sends.
 #[must_use]
 pub fn intercepts_sends() -> bool {
    !lock(&SENDS).is_empty()
 }
 
+/// `text` after every wasm send hook, or `None` when one drops the send.
 #[must_use]
-pub fn on_send(text: &str, channel: Option<&str>) -> Sent {
+pub fn on_send(text: String, channel: Option<&str>) -> Option<String> {
    let Some(host) = wasm_host() else {
-      return Sent::Keep;
+      return Some(text);
    };
    let sends = lock(&SENDS)
       .iter()
@@ -729,8 +723,7 @@ pub fn on_send(text: &str, channel: Option<&str>) -> Sent {
       channel: channel.and_then(|channel| channel.parse().ok()),
       guild:   None,
    };
-   let mut current = text.to_owned();
-   let mut changed = false;
+   let mut current = text;
    for (plugin_name, tag) in sends {
       let Some(plugin) = host.plugin(&plugin_name) else {
          continue;
@@ -743,7 +736,7 @@ pub fn on_send(text: &str, channel: Option<&str>) -> Sent {
          handler.call_on_send(accessor, tag, input, place).await
       });
       match verdict {
-         Some(SendVerdict::Drop) => return Sent::Drop,
+         Some(SendVerdict::Drop) => return None,
          Some(SendVerdict::Replace(text)) => {
             let (before, after) = (Links::scan(&current), Links::scan(&text));
             if let Some(host) = plugin.shared.permissions.added(&before, &after, |_| false) {
@@ -751,16 +744,11 @@ pub fn on_send(text: &str, channel: Option<&str>) -> Sent {
                continue;
             }
             current = text;
-            changed = true;
          },
          Some(SendVerdict::Keep) | None => {},
       }
    }
-   if changed {
-      Sent::Replace(current)
-   } else {
-      Sent::Keep
-   }
+   Some(current)
 }
 
 /// Paths whose bodies carry passwords, MFA codes and tokens.
@@ -1254,6 +1242,7 @@ const fn refusal(refused: UiRefusal) -> ui::UiError {
    match refused {
       UiRefusal::NotOnThisPlatform => ui::UiError::NotOnThisPlatform,
       UiRefusal::NotFoundInThisBuild => ui::UiError::NotFoundInThisBuild,
+      UiRefusal::Failed => ui::UiError::Failed,
    }
 }
 
@@ -1443,7 +1432,7 @@ impl ui::Host for Guest {
 }
 
 fn here() -> Place {
-   let here = crate::platform().map_or_default(super::super::platform::Platform::here);
+   let here = crate::platform().map_or_default(crate::Platform::here);
    Place {
       channel: here.channel.and_then(|id| id.parse().ok()),
       guild:   here.guild.and_then(|id| id.parse().ok()),
