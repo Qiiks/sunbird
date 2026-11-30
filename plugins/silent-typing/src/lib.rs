@@ -4,11 +4,7 @@ use std::cell::{
 };
 
 use exports::sunbird::plugin::{
-   commands_handler,
-   discord_handler,
    discord_write_handler,
-   lifecycle,
-   settings_handler,
    ui_handler,
 };
 use sunbird::plugin::{
@@ -16,7 +12,6 @@ use sunbird::plugin::{
       Interceptor,
       Method,
       Request,
-      Response,
       Route,
    },
    discord_write::intercept_requests,
@@ -49,6 +44,7 @@ use sunbird::plugin::{
 };
 
 sunbird_sdk::plugin! {
+   plugin: SilentTyping,
    grants: [discord_write],
    description: "Prevents Discord from sending typing indicators",
    version: "1.2.0",
@@ -86,8 +82,13 @@ const KEYBOARD: &str = concat!(
 /// The composer button while it is drawn. Struck through while typing is
 /// hidden, the way others see it.
 fn look(on: bool) -> Component {
+   let label = if on {
+      "Silent typing (on)"
+   } else {
+      "Silent typing (off)"
+   };
    Component::Button(Button {
-      label:    if on { "Silent typing (on)" } else { "Silent typing (off)" }.to_owned(),
+      label:    label.to_owned(),
       icon:     Some(Icon::Svg(glyph(KEYBOARD, on))),
       style:    ButtonStyle::Icon,
       active:   on,
@@ -121,7 +122,7 @@ fn set(on: bool) {
 
 struct SilentTyping;
 
-impl lifecycle::Guest for SilentTyping {
+impl Plugin for SilentTyping {
    async fn init() -> Result<(), String> {
       let saved = storage::get(KEY).is_none_or(|json| json != "false");
       settings::define(&[Spec {
@@ -137,7 +138,10 @@ impl lifecycle::Guest for SilentTyping {
       ON.set(on);
 
       // Phones have no Mana keyboard icon, so they keep the setting only.
-      if matches!(running_on(), Platform::Windows | Platform::Linux | Platform::Macos) {
+      if matches!(
+         running_on(),
+         Platform::Windows | Platform::Linux | Platform::Macos
+      ) {
          let node = Node::create(0, &look(on)).map_err(|err| format!("{err:?}"))?;
          match mount(Slot::ComposerActions, &node) {
             Ok(mounted) => {
@@ -158,10 +162,8 @@ impl lifecycle::Guest for SilentTyping {
       })));
       Ok(())
    }
-}
 
-impl discord_write_handler::Guest for SilentTyping {
-   fn on_request(_tag: u32, _request: Request) -> discord_write_handler::RequestVerdict {
+   fn discord_request(_tag: u32, _request: Request) -> discord_write_handler::RequestVerdict {
       if ON.get() {
          discord_write_handler::RequestVerdict::Drop
       } else {
@@ -169,45 +171,15 @@ impl discord_write_handler::Guest for SilentTyping {
       }
    }
 
-   async fn on_response(_tag: u32, _request: Request, _response: Response) -> Option<Response> {
-      None
-   }
-}
-
-impl discord_handler::Guest for SilentTyping {
-   async fn on_response(_tag: u32, _request: Request, _response: Response) {}
-}
-
-impl settings_handler::Guest for SilentTyping {
-   async fn on_change(key: String, value: Value) {
+   async fn setting_changed(key: String, value: Value) {
       if let (KEY, Value::Switch(on)) = (key.as_str(), value) {
          set(on);
       }
    }
 
-   async fn on_press(_key: String) {}
-}
-
-impl ui_handler::Guest for SilentTyping {
-   async fn on_event(_tag: u32, event: ui_handler::Event, _place: Place) {
+   async fn ui_event(_tag: u32, event: ui_handler::Event, _place: Place) {
       if let ui_handler::Event::Press = event {
          set(!ON.get());
       }
    }
-
-   fn render(_tag: u32, _item: ui_handler::Item) -> Option<Node> {
-      None
-   }
-
-   fn render_row(_tag: u32, _index: u32) -> Node {
-      unreachable!("silent-typing makes no lists")
-   }
 }
-
-impl commands_handler::Guest for SilentTyping {
-   async fn run(_tag: u32, _args: String, _place: Place) -> commands_handler::Outcome {
-      commands_handler::Outcome::None
-   }
-}
-
-export!(SilentTyping);

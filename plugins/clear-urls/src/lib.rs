@@ -1,13 +1,8 @@
 use std::cell::RefCell;
 
 use exports::sunbird::plugin::{
-   commands_handler,
-   gateway_handler,
-   lifecycle,
    messages_handler,
    rewrite_handler,
-   settings_handler,
-   ui_handler,
 };
 use sunbird::plugin::{
    gateway::{
@@ -24,12 +19,11 @@ use sunbird::plugin::{
       intercept,
       set_content,
    },
-   settings::Value,
    types::Place,
-   ui::Node,
 };
 
 sunbird_sdk::plugin! {
+   plugin: ClearUrls,
    grants: [rewrite, messages],
    description: "Removes tracking parameters from links you send and receive",
    version: "0.2.0",
@@ -224,7 +218,7 @@ thread_local! {
 
 struct ClearUrls;
 
-impl lifecycle::Guest for ClearUrls {
+impl Plugin for ClearUrls {
    async fn init() -> Result<(), String> {
       let all = || {
          Filter {
@@ -241,10 +235,8 @@ impl lifecycle::Guest for ClearUrls {
       }));
       Ok(())
    }
-}
 
-impl rewrite_handler::Guest for ClearUrls {
-   fn on_event(_tag: u32, payload: &Payload) -> rewrite_handler::Verdict {
+   fn rewrite(_tag: u32, payload: &Payload) -> rewrite_handler::Verdict {
       if let Some(content) = payload.content().filter(|content| content.contains('?')) {
          let cleaned = clean_links(&content);
          if cleaned != content {
@@ -253,14 +245,8 @@ impl rewrite_handler::Guest for ClearUrls {
       }
       rewrite_handler::Verdict::Keep
    }
-}
 
-impl gateway_handler::Guest for ClearUrls {
-   async fn on_event(_tag: u32, _payload: &Payload) {}
-}
-
-impl messages_handler::Guest for ClearUrls {
-   fn on_send(_tag: u32, text: String, _place: Place) -> messages_handler::Verdict {
+   fn send(_tag: u32, text: String, _place: Place) -> messages_handler::Verdict {
       if !text.contains('?') {
          return messages_handler::Verdict::Keep;
       }
@@ -272,29 +258,3 @@ impl messages_handler::Guest for ClearUrls {
       }
    }
 }
-
-impl settings_handler::Guest for ClearUrls {
-   async fn on_change(_key: String, _value: Value) {}
-
-   async fn on_press(_key: String) {}
-}
-
-impl ui_handler::Guest for ClearUrls {
-   async fn on_event(_tag: u32, _event: ui_handler::Event, _place: Place) {}
-
-   fn render(_tag: u32, _item: ui_handler::Item) -> Option<Node> {
-      None
-   }
-
-   fn render_row(_tag: u32, _index: u32) -> Node {
-      unreachable!("clear-urls makes no lists")
-   }
-}
-
-impl commands_handler::Guest for ClearUrls {
-   async fn run(_tag: u32, _args: String, _place: Place) -> commands_handler::Outcome {
-      commands_handler::Outcome::None
-   }
-}
-
-export!(ClearUrls);

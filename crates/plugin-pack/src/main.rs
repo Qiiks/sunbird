@@ -1,6 +1,7 @@
-//! `plugin-pack <plugin dir>... --out <dir>` builds each Rust plugin crate for
-//! `wasm32-unknown-unknown`, wraps the module as a component, and writes
-//! `<out>/<name>.wasm`.
+//! `plugin-pack <plugin dir>... --out <dir>` builds each Rust plugin crate of
+//! the `plugins/` workspace for `wasm32-unknown-unknown`, wraps the module as a
+//! component, writes `<out>/<name>.wasm`, and prints its manifest as a JSON
+//! line.
 
 use std::{
    env,
@@ -75,8 +76,9 @@ fn pack(plugin: &Path, out: &Path) -> misstep::Result<Packed> {
       .and_then(|name| name.to_str())
       .context("plugin directory has no name")?
       .to_owned();
+   let workspace = plugin.parent().context("plugin directory has no parent")?;
    let target =
-      env::var_os("CARGO_TARGET_DIR").map_or_else(|| plugin.join("target"), PathBuf::from);
+      env::var_os("CARGO_TARGET_DIR").map_or_else(|| workspace.join("target"), PathBuf::from);
    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
    let status = Command::new(cargo)
       .arg("build")
