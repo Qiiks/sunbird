@@ -1,0 +1,21 @@
+[package]
+name    = "clear-urls"
+edition = "2024"
+publish = false
+version = "0.2.0"
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { path = "../../crates/sdk" }
+wit-bindgen = "0.63"
+
+[profile.release]
+codegen-units = 1
+lto           = true
+opt-level     = "s"
+panic         = "abort"
+strip         = true
+
+[workspace]
