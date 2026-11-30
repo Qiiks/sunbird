@@ -22,6 +22,7 @@ use sunbird::plugin::{
       Route,
    },
    discord_write::intercept_responses,
+   entities::Body,
    host::{
       current_user,
       now,
@@ -439,16 +440,18 @@ impl Plugin for GlobalBadges {
    async fn discord_rewrite_response(
       _tag: u32,
       request: DiscordRequest,
-      response: Response,
+      status: u16,
+      body: &Body,
    ) -> Option<Response> {
       let path = request.path.as_str();
       let route = UserRoute::parse(path)?;
+      let text = body.text()?;
       match route {
          UserRoute::Profile { id } => {
-            if response.status < 200 || response.status >= 300 {
+            if !(200..300).contains(&status) {
                return None;
             }
-            let Ok(mut data) = serde_json::from_str::<Value>(&response.body) else {
+            let Ok(mut data) = serde_json::from_str::<Value>(&text) else {
                return None;
             };
             if !data.is_object() {
@@ -478,13 +481,13 @@ impl Plugin for GlobalBadges {
             badges.extend(existing);
             data["badges"] = Value::Array(badges);
             Some(Response {
-               status: response.status,
-               body:   data.to_string(),
+               status,
+               body: data.to_string(),
             })
          },
          UserRoute::Badges { id } => {
-            let no_badges = response.status == 404;
-            if !no_badges && (response.status < 200 || response.status >= 300) {
+            let no_badges = status == 404;
+            if !no_badges && !(200..300).contains(&status) {
                return None;
             }
             let extra = badges_for(&id);
@@ -494,7 +497,7 @@ impl Plugin for GlobalBadges {
             let mut data = if no_badges {
                json!({})
             } else {
-               let Ok(data) = serde_json::from_str::<Value>(&response.body) else {
+               let Ok(data) = serde_json::from_str::<Value>(&text) else {
                   return None;
                };
                if !data.is_object() {
@@ -536,7 +539,7 @@ impl Plugin for GlobalBadges {
             badges.extend(existing);
             data["badges"] = Value::Array(badges);
             Some(Response {
-               status: if no_badges { 200 } else { response.status },
+               status: if no_badges { 200 } else { status },
                body:   data.to_string(),
             })
          },

@@ -369,13 +369,15 @@ impl Plugin for NoBlockedMessages {
    async fn discord_rewrite_response(
       tag: Hook,
       request: Request,
-      response: Response,
+      status: u16,
+      body: &sunbird::plugin::entities::Body,
    ) -> Option<Response> {
       if tag == Hook::RelationshipsGet {
-         if !(200..300).contains(&response.status) {
+         if !(200..300).contains(&status) {
             return None;
          }
-         let Ok(data) = serde_json::from_str::<Json>(&response.body) else {
+         let text = body.text()?;
+         let Ok(data) = serde_json::from_str::<Json>(&text) else {
             return None;
          };
          if let Some(list) = data.as_array() {
@@ -394,10 +396,11 @@ impl Plugin for NoBlockedMessages {
       if retry {
          let _ = load_relationships().await;
       }
-      if !(200..300).contains(&response.status) {
+      if !(200..300).contains(&status) {
          return None;
       }
-      let Ok(list) = serde_json::from_str::<Json>(&response.body) else {
+      let text = body.text()?;
+      let Ok(list) = serde_json::from_str::<Json>(&text) else {
          return None;
       };
       let list = list.as_array()?;
@@ -411,8 +414,8 @@ impl Plugin for NoBlockedMessages {
          .unwrap_or(50);
       if page.len() < limit {
          return Some(Response {
-            status: response.status,
-            body:   json!(visible(&page)).to_string(),
+            status,
+            body: json!(visible(&page)).to_string(),
          });
       }
       if query_value(&query, "around").is_some() {
@@ -426,8 +429,8 @@ impl Plugin for NoBlockedMessages {
       };
       let filled = full_page(&channel_path, direction, &page).await?;
       Some(Response {
-         status: response.status,
-         body:   json!(filled).to_string(),
+         status,
+         body: json!(filled).to_string(),
       })
    }
 }

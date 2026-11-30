@@ -3,15 +3,7 @@ use std::{
    collections::HashMap,
 };
 
-use serde::{
-   Deserialize,
-   Serialize,
-};
-use serde_json::{
-   Map,
-   Value,
-   json,
-};
+use serde::Deserialize;
 use sunbird::plugin::{
    discord::{
       Method,
@@ -20,6 +12,11 @@ use sunbird::plugin::{
       Route,
    },
    discord_write::intercept_responses,
+   entities::{
+      Body,
+      Embed,
+      Message,
+   },
    gateway::{
       Event,
       Filter,
@@ -34,7 +31,7 @@ use sunbird::plugin::{
       Level,
       write,
    },
-   rewrite::enqueue,
+   rewrite::enqueue_update,
    settings::{
       self,
       Kind,
@@ -164,85 +161,6 @@ fn strip_gt(text: &str) -> String {
    out
 }
 
-#[derive(Clone, Serialize)]
-struct Message(Map<String, Value>);
-
-impl Message {
-   fn parse(raw: &str) -> Option<Message> {
-      let map = serde_json::from_str::<Map<String, Value>>(raw).ok()?;
-      Some(Message(map))
-   }
-
-   fn id(&self) -> Option<&str> {
-      self.0.get("id")?.as_str()
-   }
-
-   fn channel_id(&self) -> Option<&str> {
-      self.0.get("channel_id")?.as_str()
-   }
-
-   fn guild_id(&self) -> Option<&str> {
-      self.0.get("guild_id")?.as_str()
-   }
-
-   fn embeds(&self) -> Vec<Embed> {
-      let Some(Value::Array(embeds)) = self.0.get("embeds") else {
-         return vec![];
-      };
-      embeds
-         .iter()
-         .filter_map(|embed| embed.as_object())
-         .map(|embed| Embed(embed.clone()))
-         .collect()
-   }
-
-   fn set_embeds(&mut self, embeds: Vec<Embed>) {
-      self.0.insert(
-         "embeds".to_owned(),
-         Value::Array(
-            embeds
-               .into_iter()
-               .map(|embed| Value::Object(embed.0))
-               .collect(),
-         ),
-      );
-   }
-}
-
-#[derive(Clone, Serialize)]
-struct Embed(Map<String, Value>);
-
-impl Embed {
-   fn url(&self) -> Option<&str> {
-      self.0.get("url")?.as_str()
-   }
-
-   fn title(&self) -> Option<&str> {
-      self.0.get("title")?.as_str()
-   }
-
-   fn set_title(&mut self, title: &str) {
-      self
-         .0
-         .insert("title".to_owned(), Value::String(title.to_owned()));
-   }
-
-   fn thumbnail_url(&self) -> Option<&str> {
-      self.0.get("thumbnail")?.get("url")?.as_str()
-   }
-
-   fn set_thumbnail_url(&mut self, url: &str) {
-      let Some(thumb) = self.0.get_mut("thumbnail") else {
-         return;
-      };
-      let Some(thumb) = thumb.as_object_mut() else {
-         return;
-      };
-      thumb.insert("url".to_owned(), Value::String(url.to_owned()));
-      thumb.insert("proxy_url".to_owned(), Value::String(url.to_owned()));
-   }
-}
-
 struct Cache(HashMap<VideoId, Replacement>);
 
 impl Cache {
@@ -304,13 +222,13 @@ async fn http_fetch(id: &VideoId) -> Result<Branding, String> {
    serde_json::from_slice(&response.body).map_err(|err| err.to_string())
 }
 
-async fn apply(embeds: &mut [Embed]) -> bool {
+async fn apply(embeds: &[Embed]) -> bool {
    let mut changed = false;
-   for embed in embeds.iter_mut() {
+   for embed in embeds {
       let Some(url) = embed.url() else {
          continue;
       };
-      let Some(id) = VideoId::from_url(url) else {
+      let Some(id) = VideoId::from_url(&url) else {
          continue;
       };
       let replacement = lookup(&id).await;
@@ -318,16 +236,16 @@ async fn apply(embeds: &mut [Embed]) -> bool {
       let thumbnails_on = matches!(settings::get("thumbnails"), SettingValue::Switch(true));
       if let Some(title) = replacement.title.as_deref()
          && titles_on
-         && embed.title() != Some(title)
+         && embed.title().as_deref() != Some(title)
       {
-         embed.set_title(title);
+         let _ = embed.set_title(title);
          changed = true;
       }
       if let Some(thumbnail) = replacement.thumbnail.as_deref()
          && thumbnails_on
-         && embed.thumbnail_url() != Some(thumbnail)
+         && embed.thumbnail().and_then(|media| media.url()).as_deref() != Some(thumbnail)
       {
-         embed.set_thumbnail_url(thumbnail);
+         let _ = embed.set_thumbnail(thumbnail);
          changed = true;
       }
    }
@@ -335,25 +253,14 @@ async fn apply(embeds: &mut [Embed]) -> bool {
 }
 
 async fn rebrand(message: &Message) {
-   let Some(id) = message.id() else {
+   let Ok(copy) = message.detach() else {
       return;
    };
-   let Some(channel_id) = message.channel_id() else {
-      return;
-   };
-   let mut embeds = message.embeds();
-   if !apply(&mut embeds).await {
+   let embeds = copy.embeds();
+   if !apply(&embeds).await {
       return;
    }
-   let mut payload = json!({
-      "id": id,
-      "channel_id": channel_id,
-      "embeds": embeds,
-   });
-   if let Some(guild_id) = message.guild_id() {
-      payload["guild_id"] = Value::String(guild_id.to_owned());
-   }
-   let _ = enqueue(Event::MessageUpdate, &payload.to_string());
+   let _ = enqueue_update(&copy);
 }
 
 struct Dearrow;
@@ -394,8 +301,7 @@ impl Plugin for Dearrow {
    }
 
    async fn gateway_event(_tag: u32, payload: &Payload) {
-      let raw = payload.raw_json();
-      let Some(message) = Message::parse(&raw) else {
+      let Some(message) = payload.message() else {
          return;
       };
       rebrand(&message).await;
@@ -404,37 +310,24 @@ impl Plugin for Dearrow {
    async fn discord_rewrite_response(
       _tag: u32,
       _request: DiscordRequest,
-      response: Response,
+      status: u16,
+      body: &Body,
    ) -> Option<Response> {
-      if response.status != 200
-         || !(response.body.contains("youtu.be") || response.body.contains("youtube"))
-      {
+      if status != 200 {
          return None;
       }
-      let Ok(raw_messages) = serde_json::from_str::<Vec<Map<String, Value>>>(&response.body) else {
-         return None;
-      };
-      let mut messages = raw_messages.into_iter().map(Message).collect::<Vec<_>>();
-      let mut any = false;
-      for message in messages.iter_mut() {
-         let mut embeds = message.embeds();
-         if apply(&mut embeds).await {
-            message.set_embeds(embeds);
-            any = true;
-         }
-      }
-      if !any {
+      let text = body.text()?;
+      if !(text.contains("youtu.be") || text.contains("youtube")) {
          return None;
       }
-      let body = Value::Array(
-         messages
-            .into_iter()
-            .map(|message| Value::Object(message.0))
-            .collect(),
-      );
-      Some(Response {
-         status: 200,
-         body:   body.to_string(),
-      })
+      let embeds = body
+         .messages()
+         .into_iter()
+         .flat_map(|message| message.embeds())
+         .collect::<Vec<_>>();
+      if !apply(&embeds).await {
+         return None;
+      }
+      None
    }
 }

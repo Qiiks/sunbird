@@ -4,10 +4,6 @@ use std::cell::{
 };
 
 use exports::sunbird::plugin::discord_write_handler;
-use serde_json::{
-   Map,
-   Value as Json,
-};
 use sunbird::plugin::{
    discord::{
       Interceptor,
@@ -16,6 +12,7 @@ use sunbird::plugin::{
       Route,
    },
    discord_write::intercept_requests,
+   entities::Body,
    host::now,
 };
 
@@ -153,133 +150,47 @@ impl Hook {
    }
 }
 
-struct Attachment<'a>(&'a mut Map<String, Json>);
-
-impl Attachment<'_> {
-   fn filename(&self) -> Option<&str> {
-      self
-         .0
-         .get("filename")
-         .and_then(|filename| filename.as_str())
-   }
-
-   fn set_filename(&mut self, filename: &str) {
-      self
-         .0
-         .insert("filename".to_owned(), Json::String(filename.to_owned()));
-   }
-
-   fn uploaded_filename(&self) -> Option<&str> {
-      self
-         .0
-         .get("uploaded_filename")
-         .and_then(|filename| filename.as_str())
-   }
-
-   fn has_title(&self) -> bool {
-      self.0.get("title").is_some()
-   }
-
-   fn clear_title(&mut self) {
-      self.0.remove("title");
-   }
-}
-
-struct UploadBody(Map<String, Json>);
-
-impl std::fmt::Display for UploadBody {
-   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-      match serde_json::to_string(&self.0) {
-         Ok(text) => f.write_str(&text),
-         Err(_) => Err(std::fmt::Error),
-      }
-   }
-}
-
-impl UploadBody {
-   fn files_mut(&mut self) -> Vec<Attachment<'_>> {
-      match self
-         .0
-         .get_mut("files")
-         .and_then(|files| files.as_array_mut())
-      {
-         Some(files) => {
-            files
-               .iter_mut()
-               .filter_map(|file| file.as_object_mut().map(Attachment))
-               .collect()
-         },
-         None => Vec::new(),
-      }
-   }
-}
-
-struct MessageBody(Map<String, Json>);
-
-impl std::fmt::Display for MessageBody {
-   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-      match serde_json::to_string(&self.0) {
-         Ok(text) => f.write_str(&text),
-         Err(_) => Err(std::fmt::Error),
-      }
-   }
-}
-
-impl MessageBody {
-   fn attachments_mut(&mut self) -> Vec<Attachment<'_>> {
-      match self
-         .0
-         .get_mut("attachments")
-         .and_then(|attachments| attachments.as_array_mut())
-      {
-         Some(attachments) => {
-            attachments
-               .iter_mut()
-               .filter_map(|attachment| attachment.as_object_mut().map(Attachment))
-               .collect()
-         },
-         None => Vec::new(),
-      }
-   }
-}
-
-fn anonymise_attachments(body: &mut UploadBody, rng: &mut Rng) -> bool {
+fn anonymise_attachments(body: &Body, rng: &mut Rng) -> bool {
    let mut changed = false;
-   for mut file in body.files_mut() {
-      let Some(filename) = file.filename() else {
+   for attachment in body.uploads() {
+      let Some(filename) = attachment.filename() else {
          continue;
       };
       if filename.is_empty() {
          continue;
       }
-      let new = anonymise(filename, rng);
-      file.set_filename(&new);
-      changed = true;
+      let new = anonymise(&filename, rng);
+      if attachment.set_filename(&new).is_ok() {
+         changed = true;
+      }
    }
    changed
 }
 
-fn rename_message_attachments(body: &mut MessageBody) -> bool {
+fn rename_message_attachments(body: &Body) -> bool {
    let mut changed = false;
-   for mut attachment in body.attachments_mut() {
-      let Some(uploaded) = attachment.uploaded_filename().map(str::to_owned) else {
-         continue;
-      };
-      let Some(filename) = attachment.filename().map(str::to_owned) else {
-         continue;
-      };
-      let Some(name) = uploaded.rsplit('/').next().map(str::to_owned) else {
-         continue;
-      };
-      if !alias_pattern(&name) {
-         continue;
+   for message in body.messages() {
+      for attachment in message.attachments() {
+         let Some(uploaded) = attachment.uploaded_filename() else {
+            continue;
+         };
+         let Some(filename) = attachment.filename() else {
+            continue;
+         };
+         let Some(name) = uploaded.rsplit('/').next() else {
+            continue;
+         };
+         if !alias_pattern(name) {
+            continue;
+         }
+         if filename == name && attachment.title().is_none() {
+            continue;
+         }
+         if attachment.set_filename(name).is_ok() {
+            let _ = attachment.clear_title();
+            changed = true;
+         }
       }
-      if filename == name && !attachment.has_title() {
-         continue;
-      }
-      attachment.set_filename(&name);
-      attachment.clear_title();
-      changed = true;
    }
    changed
 }
@@ -310,43 +221,19 @@ impl Plugin for AnonymiseFileNames {
       Ok(())
    }
 
-   fn discord_request(tag: Hook, request: Request) -> discord_write_handler::RequestVerdict {
-      let Some(body) = request.body else {
-         return discord_write_handler::RequestVerdict::Keep;
-      };
+   fn discord_request(
+      tag: Hook,
+      request: Request,
+      body: &Body,
+   ) -> discord_write_handler::RequestVerdict {
       if !tag.matches(&request.path) {
          return discord_write_handler::RequestVerdict::Keep;
       }
       let mut rng = Rng::new();
       match tag {
-         Hook::Upload => {
-            let Ok(json) = serde_json::from_str::<Json>(&body) else {
-               return discord_write_handler::RequestVerdict::Keep;
-            };
-            let Json::Object(map) = json else {
-               return discord_write_handler::RequestVerdict::Keep;
-            };
-            let mut json = UploadBody(map);
-            if anonymise_attachments(&mut json, &mut rng) {
-               discord_write_handler::RequestVerdict::Body(json.to_string())
-            } else {
-               discord_write_handler::RequestVerdict::Keep
-            }
-         },
-         Hook::Message | Hook::Edit => {
-            let Ok(json) = serde_json::from_str::<Json>(&body) else {
-               return discord_write_handler::RequestVerdict::Keep;
-            };
-            let Json::Object(map) = json else {
-               return discord_write_handler::RequestVerdict::Keep;
-            };
-            let mut json = MessageBody(map);
-            if rename_message_attachments(&mut json) {
-               discord_write_handler::RequestVerdict::Body(json.to_string())
-            } else {
-               discord_write_handler::RequestVerdict::Keep
-            }
-         },
-      }
+         Hook::Upload => anonymise_attachments(body, &mut rng),
+         Hook::Message | Hook::Edit => rename_message_attachments(body),
+      };
+      discord_write_handler::RequestVerdict::Keep
    }
 }

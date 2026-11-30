@@ -181,21 +181,23 @@ impl Plugin for NoProfileThemes {
    async fn discord_rewrite_response(
       _tag: Hook,
       _request: sunbird::plugin::discord::Request,
-      response: Response,
+      status: u16,
+      body: &sunbird::plugin::entities::Body,
    ) -> Option<Response> {
-      if !(200..300).contains(&response.status) {
+      if !(200..300).contains(&status) {
          return None;
       }
-      if !THEMING.iter().any(|key| response.body.contains(key)) {
+      let text = body.text()?;
+      if !THEMING.iter().any(|key| text.contains(key)) {
          return None;
       }
-      let Ok(mut body) = serde_json::from_str::<Json>(&response.body) else {
+      let Ok(mut parsed) = serde_json::from_str::<Json>(&text) else {
          return None;
       };
-      strip(&mut body, None);
+      strip(&mut parsed, None);
       Some(Response {
-         status: response.status,
-         body:   body.to_string(),
+         status,
+         body: parsed.to_string(),
       })
    }
 }

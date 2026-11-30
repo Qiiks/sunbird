@@ -5,10 +5,6 @@ use exports::sunbird::plugin::{
    messages_handler,
    ui_handler,
 };
-use serde_json::{
-   Map,
-   Value,
-};
 use sunbird::plugin::{
    discord::{
       Interceptor,
@@ -17,6 +13,10 @@ use sunbird::plugin::{
       Route,
    },
    discord_write::intercept_requests,
+   entities::{
+      Body,
+      Message,
+   },
    host::running_on,
    log::{
       Level,
@@ -111,54 +111,6 @@ fn look(on: bool) -> Component {
    })
 }
 
-#[derive(Clone)]
-struct Outgoing(Map<String, Value>);
-
-impl Outgoing {
-   fn from_body(body: &str) -> Option<Self> {
-      let map = serde_json::from_str::<Map<String, Value>>(body).ok()?;
-      Some(Outgoing(map))
-   }
-
-   fn content(&self) -> Option<&str> {
-      self.0.get("content")?.as_str()
-   }
-
-   fn set_content(&mut self, content: String) {
-      self.0.insert("content".to_owned(), Value::String(content));
-   }
-
-   fn attachments_mut(&mut self) -> Option<&mut Vec<Value>> {
-      self.0.get_mut("attachments")?.as_array_mut()
-   }
-
-   fn spoilerize(&mut self) -> bool {
-      let mut changed = false;
-      if let Some(content) = self.content()
-         && let Some(wrapped) = wrap_text(content)
-      {
-         self.set_content(wrapped);
-         changed = true;
-      }
-      if let Some(attachments) = self.attachments_mut() {
-         for attachment in attachments.iter_mut() {
-            let Some(filename) = attachment.get("filename").and_then(Value::as_str) else {
-               continue;
-            };
-            if !filename.starts_with("SPOILER_") {
-               attachment["filename"] = Value::String(format!("SPOILER_{filename}"));
-               changed = true;
-            }
-         }
-      }
-      changed
-   }
-
-   fn json(&self) -> String {
-      serde_json::to_string(&self.0).unwrap_or_default()
-   }
-}
-
 fn wrap_text(text: &str) -> Option<String> {
    if text.trim().is_empty() || text.contains("||") {
       return None;
@@ -168,6 +120,22 @@ fn wrap_text(text: &str) -> Option<String> {
       return None;
    }
    Some(format!("||{text}||"))
+}
+
+fn spoilerize(message: &Message) {
+   if let Some(content) = message.content()
+      && let Some(wrapped) = wrap_text(&content)
+   {
+      let _ = message.set_content(&wrapped);
+   }
+   for attachment in message.attachments() {
+      let Some(filename) = attachment.filename() else {
+         continue;
+      };
+      if !filename.starts_with("SPOILER_") {
+         let _ = attachment.set_filename(&format!("SPOILER_{filename}"));
+      }
+   }
 }
 
 struct Toggle {
@@ -210,9 +178,7 @@ struct SpoilerMode;
 
 impl Plugin for SpoilerMode {
    async fn init() -> Result<(), String> {
-      let saved = storage::get(KEY)
-         .and_then(|json| serde_json::from_str::<bool>(&json).ok())
-         .unwrap_or(false);
+      let saved = storage::get(KEY).is_some_and(|json| json == "true");
       settings::define(&[Spec {
          key:         KEY.to_owned(),
          title:       "Spoiler mode".to_owned(),
@@ -265,22 +231,19 @@ impl Plugin for SpoilerMode {
       }
    }
 
-   fn discord_request(_tag: u32, request: Request) -> discord_write_handler::RequestVerdict {
+   fn discord_request(
+      _tag: u32,
+      _request: Request,
+      body: &Body,
+   ) -> discord_write_handler::RequestVerdict {
       let on = STATE.with_borrow(|state| state.on);
       if !on {
          return discord_write_handler::RequestVerdict::Keep;
       }
-      let Some(body) = request.body.as_deref() else {
-         return discord_write_handler::RequestVerdict::Keep;
-      };
-      let Some(mut payload) = Outgoing::from_body(body) else {
-         return discord_write_handler::RequestVerdict::Keep;
-      };
-      if payload.spoilerize() {
-         discord_write_handler::RequestVerdict::Body(payload.json())
-      } else {
-         discord_write_handler::RequestVerdict::Keep
+      for message in body.messages() {
+         spoilerize(&message);
       }
+      discord_write_handler::RequestVerdict::Keep
    }
 
    async fn setting_changed(key: String, value: SettingValue) {

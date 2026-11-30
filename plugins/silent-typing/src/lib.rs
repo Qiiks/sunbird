@@ -15,6 +15,7 @@ use sunbird::plugin::{
       Route,
    },
    discord_write::intercept_requests,
+   entities::Body,
    host::running_on,
    log::{
       Level,
@@ -163,7 +164,11 @@ impl Plugin for SilentTyping {
       Ok(())
    }
 
-   fn discord_request(_tag: u32, _request: Request) -> discord_write_handler::RequestVerdict {
+   fn discord_request(
+      _tag: u32,
+      _request: Request,
+      _body: &Body,
+   ) -> discord_write_handler::RequestVerdict {
       if ON.get() {
          discord_write_handler::RequestVerdict::Drop
       } else {

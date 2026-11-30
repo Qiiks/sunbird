@@ -7,10 +7,6 @@ use exports::sunbird::plugin::{
    discord_write_handler,
    messages_handler,
 };
-use serde_json::{
-   Map,
-   Value as Json,
-};
 use sunbird::plugin::{
    discord::{
       Interceptor,
@@ -19,6 +15,7 @@ use sunbird::plugin::{
       Route,
    },
    discord_write::intercept_requests,
+   entities::Body,
    messages::{
       SendHook,
       hook_send,
@@ -81,31 +78,6 @@ impl Toggle {
    }
 }
 
-struct MessageBody(Map<String, Json>);
-
-impl std::fmt::Display for MessageBody {
-   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-      match serde_json::to_string(&self.0) {
-         Ok(text) => f.write_str(&text),
-         Err(_) => Err(std::fmt::Error),
-      }
-   }
-}
-
-impl MessageBody {
-   fn suppress_notifications(&mut self) {
-      let flags = self
-         .0
-         .get("flags")
-         .and_then(|flags| flags.as_u64())
-         .unwrap_or(0);
-      self.0.insert(
-         "flags".to_owned(),
-         Json::from(flags | SUPPRESS_NOTIFICATIONS),
-      );
-   }
-}
-
 struct SilentMessageToggle;
 
 impl Plugin for SilentMessageToggle {
@@ -148,22 +120,18 @@ impl Plugin for SilentMessageToggle {
       messages_handler::Verdict::Replace(rest)
    }
 
-   fn discord_request(_tag: u32, request: Request) -> discord_write_handler::RequestVerdict {
+   fn discord_request(
+      _tag: u32,
+      _request: Request,
+      body: &Body,
+   ) -> discord_write_handler::RequestVerdict {
       let toggle = Toggle::new();
       if !toggle.silent() {
          return discord_write_handler::RequestVerdict::Keep;
       }
-      let Some(body) = request.body else {
-         return discord_write_handler::RequestVerdict::Keep;
-      };
-      let Ok(json) = serde_json::from_str::<Json>(&body) else {
-         return discord_write_handler::RequestVerdict::Keep;
-      };
-      let Json::Object(map) = json else {
-         return discord_write_handler::RequestVerdict::Keep;
-      };
-      let mut json = MessageBody(map);
-      json.suppress_notifications();
-      discord_write_handler::RequestVerdict::Body(json.to_string())
+      for message in body.messages() {
+         let _ = message.set_flags(message.flags() | SUPPRESS_NOTIFICATIONS);
+      }
+      discord_write_handler::RequestVerdict::Keep
    }
 }

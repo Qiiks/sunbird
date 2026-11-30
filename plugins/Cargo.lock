@@ -7,7 +7,6 @@ name = "anonymise-file-names"
 version = "1.1.0"
 dependencies = [
  "lol_alloc",
- "serde_json",
  "sunbird-sdk",
  "wit-bindgen",
 ]
@@ -29,7 +28,6 @@ name = "blur-nsfw"
 version = "0.3.0"
 dependencies = [
  "lol_alloc",
- "serde_json",
  "sunbird-sdk",
  "wit-bindgen",
 ]
@@ -195,7 +193,6 @@ name = "message-latency"
 version = "0.2.0"
 dependencies = [
  "lol_alloc",
- "serde_json",
  "sunbird-sdk",
  "wit-bindgen",
 ]
@@ -243,7 +240,6 @@ name = "no-reply-mention"
 version = "0.2.0"
 dependencies = [
  "lol_alloc",
- "serde_json",
  "sunbird-sdk",
  "wit-bindgen",
 ]
@@ -351,7 +347,6 @@ name = "silent-message-toggle"
 version = "1.1.0"
 dependencies = [
  "lol_alloc",
- "serde_json",
  "sunbird-sdk",
  "wit-bindgen",
 ]
@@ -379,7 +374,6 @@ name = "spoiler-mode"
 version = "1.4.0"
 dependencies = [
  "lol_alloc",
- "serde_json",
  "sunbird-sdk",
  "wit-bindgen",
 ]
