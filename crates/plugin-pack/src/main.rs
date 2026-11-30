@@ -1,7 +1,8 @@
-//! `plugin-pack <plugin dir>... --out <dir>` builds each Rust plugin crate of
-//! the `plugins/` workspace for `wasm32-unknown-unknown`, shrinks it with
-//! binaryen's `wasm-opt`, wraps the module as a component, writes
-//! `<out>/<name>.wasm`, and prints its manifest as a JSON line.
+//! `plugin-pack [--dev] <plugin dir>... --out <dir>` builds each Rust plugin
+//! crate of the `plugins/` workspace for `wasm32-unknown-unknown`, shrinks it
+//! with binaryen's `wasm-opt`, wraps the module as a component, writes
+//! `<out>/<name>.wasm`, and prints its manifest as a JSON line. `--dev` keeps
+//! panic messages and function names, about 38 KB more on text-replace.
 
 use std::{
    env,
@@ -28,9 +29,11 @@ const MANIFEST: &str = "sunbird:manifest";
 fn main() -> misstep::Result<()> {
    misstep::install_panic_hook();
    let mut args = env::args().skip(1);
-   let (mut plugins, mut out) = (Vec::new(), None);
+   let (mut plugins, mut out, mut build) = (Vec::new(), None, Build::Release);
    while let Some(arg) = args.next() {
-      if arg == "--out" {
+      if arg == "--dev" {
+         build = Build::Dev;
+      } else if arg == "--out" {
          out = Some(PathBuf::from(
             args.next().context("--out needs a directory")?,
          ));
@@ -39,14 +42,22 @@ fn main() -> misstep::Result<()> {
       }
    }
    let Some(out) = out.filter(|_| !plugins.is_empty()) else {
-      bail!("usage: plugin-pack <plugin dir>... --out <dir>");
+      bail!("usage: plugin-pack [--dev] <plugin dir>... --out <dir>");
    };
    std::fs::create_dir_all(&out).with_context(|| out.display().to_string())?;
    for plugin in plugins {
-      let packed = pack(&plugin, &out).with_context(|| plugin.display().to_string())?;
+      let packed = pack(&plugin, &out, build).with_context(|| plugin.display().to_string())?;
       println!("{}", serde_json::to_string(&packed)?);
    }
    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Build {
+   /// Panics trap with no message, and names are stripped.
+   Release,
+   /// Panics log their message through `log`, and traps name their frames.
+   Dev,
 }
 
 /// What `sunbird_sdk::plugin!` wrote, as `web/tools/bundle-plugins.ts` lists
@@ -70,7 +81,7 @@ struct Packed {
    manifest: Manifest,
 }
 
-fn pack(plugin: &Path, out: &Path) -> misstep::Result<Packed> {
+fn pack(plugin: &Path, out: &Path, build: Build) -> misstep::Result<Packed> {
    let plugin = &std::fs::canonicalize(plugin)?;
    let name = plugin
       .file_name()
@@ -78,11 +89,25 @@ fn pack(plugin: &Path, out: &Path) -> misstep::Result<Packed> {
       .context("plugin directory has no name")?
       .to_owned();
    let workspace = plugin.parent().context("plugin directory has no parent")?;
-   let target =
+   let mut target =
       env::var_os("CARGO_TARGET_DIR").map_or_else(|| workspace.join("target"), PathBuf::from);
    // Plain `cargo` so rustup reads plugins/rust-toolchain.toml. `cargo run`
    // hands its own toolchain down through `CARGO` and `RUSTUP_TOOLCHAIN`.
-   let status = Command::new("cargo")
+   let mut cargo = Command::new("cargo");
+   let mut wasm_opt = Command::new(env::var_os("WASM_OPT").unwrap_or_else(|| "wasm-opt".into()));
+   if matches!(build, Build::Dev) {
+      // Its own target dir, since build-std rebuilds std for the other panic
+      // strategy.
+      target.push("dev");
+      cargo
+         .env(
+            "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS",
+            "-Cpanic=abort --cfg sunbird_dev",
+         )
+         .env("CARGO_PROFILE_RELEASE_STRIP", "false");
+      wasm_opt.arg("-g");
+   }
+   let status = cargo
       .current_dir(workspace)
       .env_remove("RUSTUP_TOOLCHAIN")
       .arg("build")
@@ -100,10 +125,9 @@ fn pack(plugin: &Path, out: &Path) -> misstep::Result<Packed> {
       .join("wasm32-unknown-unknown/release")
       .join(format!("{}.wasm", name.replace('-', "_")));
    let optimized = target.join(format!("{name}.opt.wasm"));
-   let wasm_opt = env::var_os("WASM_OPT").unwrap_or_else(|| "wasm-opt".into());
    // rustc's default wasm32 features. Enabling more would let wasm-opt emit
    // instructions the module never had.
-   let status = Command::new(wasm_opt)
+   let status = wasm_opt
       .args([
          "-Oz",
          "--enable-bulk-memory",

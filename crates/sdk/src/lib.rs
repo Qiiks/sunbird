@@ -645,6 +645,14 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
 
       impl #handlers::lifecycle::Guest for SunbirdExports {
          async fn init() -> Result<(), String> {
+            // `plugin-pack --dev` sets the cfg. Release builds abort on panic before any hook runs.
+            #[allow(unexpected_cfgs)]
+            {
+               #[cfg(sunbird_dev)]
+               ::std::panic::set_hook(Box::new(|info| {
+                  #imports::log::write(#imports::log::Level::Error, &info.to_string());
+               }));
+            }
             #define
             <#ty as Plugin>::init().await
          }
