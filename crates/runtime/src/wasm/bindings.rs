@@ -17,6 +17,7 @@ wasmtime::component::bindgen!({
       "sunbird:plugin/messages.send-hook": crate::wasm::imports::SendHook,
       "sunbird:plugin/regex.pattern": crate::wasm::regex::Pattern,
       "sunbird:plugin/tweaks.held": crate::wasm::imports::Held,
+      "sunbird:plugin/ui.action": crate::wasm::actions::Action,
       "sunbird:plugin/ui.decorator": crate::wasm::decorations::Decorator,
       "sunbird:plugin/ui.mounted": crate::wasm::imports::Mounted,
       "sunbird:plugin/ui.node": crate::wasm::imports::Node,

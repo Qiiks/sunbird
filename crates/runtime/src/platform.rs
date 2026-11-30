@@ -134,6 +134,27 @@ pub struct WasmDecorator {
    pub priority:   i32,
 }
 
+/// A row in a menu or a picker.
+#[derive(Clone, Debug)]
+pub struct ChoiceSpec {
+   pub label:  String,
+   pub icon:   Option<IconSpec>,
+   pub danger: bool,
+}
+
+/// A wasm plugin's row in the message long-press menu.
+#[derive(Clone, Debug)]
+pub struct WasmAction {
+   pub id:          u64,
+   pub plugin:      String,
+   pub row:         ChoiceSpec,
+   pub priority:    i32,
+   /// Shown only where [`crate::wasm_action_visible`] says so.
+   pub conditional: bool,
+   /// A submenu on Desktop.
+   pub children:    Vec<ChoiceSpec>,
+}
+
 /// A hold a platform handed out, which it takes back by the same value.
 #[derive(Clone, Copy, Debug)]
 pub enum Holding {
@@ -300,6 +321,22 @@ pub trait Platform: Sync {
    }
 
    fn let_go(&self, _holding: Holding) {}
+
+   /// Shows a picker of `options`, or with `message` a dialog, and waits for
+   /// the index picked, `None` when dismissed. Blocks, so call it off
+   /// Discord's UI threads.
+   fn choose(
+      &self,
+      _title: Option<&str>,
+      _message: Option<&str>,
+      _options: &[ChoiceSpec],
+   ) -> Result<Option<u32>, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn action_added(&self, _action: &WasmAction) {}
+
+   fn action_removed(&self, _action: &WasmAction) {}
 
    fn decorator_added(&self, _decorator: &WasmDecorator) {}
 

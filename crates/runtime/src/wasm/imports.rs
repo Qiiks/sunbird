@@ -1406,7 +1406,17 @@ const fn kind_of(component: &ui::Component) -> u8 {
    }
 }
 
-fn icon_uri(icon: &Icon) -> Option<&str> {
+impl From<Icon> for IconSpec {
+   fn from(icon: Icon) -> Self {
+      match icon {
+         Icon::Mana(name) => Self::Mana(name),
+         Icon::Svg(svg) => Self::Svg(svg),
+         Icon::Url(url) => Self::Url(url),
+      }
+   }
+}
+
+pub(crate) fn icon_uri(icon: &Icon) -> Option<&str> {
    match icon {
       Icon::Url(url) => Some(url),
       Icon::Mana(_) | Icon::Svg(_) => None,
@@ -1434,19 +1444,13 @@ fn button_of(component: &ui::Component) -> Option<ButtonSpec> {
    };
    Some(ButtonSpec {
       label:    button.label.clone(),
-      icon:     button.icon.clone().map(|icon| {
-         match icon {
-            Icon::Mana(name) => IconSpec::Mana(name),
-            Icon::Svg(svg) => IconSpec::Svg(svg),
-            Icon::Url(url) => IconSpec::Url(url),
-         }
-      }),
+      icon:     button.icon.clone().map(IconSpec::from),
       active:   button.active,
       disabled: button.disabled,
    })
 }
 
-const fn refusal(refused: UiRefusal) -> ui::UiError {
+pub(crate) const fn refusal(refused: UiRefusal) -> ui::UiError {
    match refused {
       UiRefusal::NotOnThisPlatform => ui::UiError::NotOnThisPlatform,
       UiRefusal::NotFoundInThisBuild => ui::UiError::NotFoundInThisBuild,
@@ -1550,6 +1554,14 @@ impl ui::Host for Guest {
       priority: i32,
    ) -> Result<Resource<crate::wasm::decorations::Decorator>, ui::UiError> {
       self.add_decorator(tag, decoration, priority)
+   }
+
+   fn add_message_action(
+      &mut self,
+      tag: u32,
+      action: ui::MessageAction,
+   ) -> Result<Resource<crate::wasm::actions::Action>, ui::UiError> {
+      self.add_action(tag, action)
    }
 
    fn current_place(&mut self) -> Place {

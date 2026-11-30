@@ -58,6 +58,7 @@ pub mod update;
 
 pub use platform::{
    ButtonSpec,
+   ChoiceSpec,
    Decoration,
    Glyph,
    Here,
@@ -69,6 +70,7 @@ pub use platform::{
    Rendered,
    Tweak,
    UiRefusal,
+   WasmAction,
    WasmDecorator,
 };
 
@@ -516,6 +518,28 @@ pub fn wasm_decorate_with(decorator: u64, id: u64) -> Option<Rendered> {
       let _ = (decorator, id);
       None
    }
+}
+
+/// Whether wasm action `action` shows for `message`, the message's JSON as
+/// Phoenix cached it. Blocks on its plugin, so call it off Discord's UI
+/// threads.
+#[must_use]
+pub fn wasm_action_visible(action: u64, message: &str) -> bool {
+   #[cfg(not(target_os = "ios"))]
+   return wasm::actions::visible(action, message);
+   #[cfg(target_os = "ios")]
+   {
+      let _ = (action, message);
+      false
+   }
+}
+
+/// Runs wasm action `action` on `message`, or its submenu row `child`.
+pub fn wasm_action_press(action: u64, child: Option<u32>, message: &str) {
+   #[cfg(not(target_os = "ios"))]
+   wasm::actions::press(action, child, message);
+   #[cfg(target_os = "ios")]
+   let _ = (action, child, message);
 }
 
 /// Redraws the platform's settings pages.

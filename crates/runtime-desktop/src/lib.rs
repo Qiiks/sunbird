@@ -72,6 +72,7 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_runtime::{
    ButtonSpec,
+   ChoiceSpec,
    Decoration,
    Error,
    Holding,
@@ -83,6 +84,7 @@ use phoenix_runtime::{
    Started,
    Tweak,
    UiRefusal,
+   WasmAction,
    WasmDecorator,
    discord::{
       Authorization,
@@ -903,6 +905,40 @@ impl Platform for Desktop {
          ", GET /ui, POST /ui/devtools, POST /ui/{choose,sheet}, GET /health, POST /commands, GET \
           /themes/tokens, POST /themes/reload, GET /themes/quick-css, POST /themes/quick-css"
       }
+   }
+
+   fn choose(
+      &self,
+      title: Option<&str>,
+      message: Option<&str>,
+      options: &[ChoiceSpec],
+   ) -> Result<Option<u32>, UiRefusal> {
+      let body = message.map(|text| {
+         modal::ModalSection::Text {
+            title: None,
+            text:  text.to_owned(),
+         }
+      });
+      let items = options
+         .iter()
+         .map(|option| {
+            modal::ChoiceOption {
+               label:  option.label.clone(),
+               danger: option.danger,
+            }
+         })
+         .collect();
+      let title = title.unwrap_or("Sunbird").to_owned();
+      let picked = modal::ask(title, body, items, Duration::from_secs(600));
+      Ok(u32::try_from(picked).ok())
+   }
+
+   fn action_added(&self, action: &WasmAction) {
+      context_menu::wasm_added(action);
+   }
+
+   fn action_removed(&self, action: &WasmAction) {
+      context_menu::wasm_removed(action.id);
    }
 
    fn decorator_added(&self, decorator: &WasmDecorator) {

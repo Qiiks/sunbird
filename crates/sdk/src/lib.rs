@@ -279,7 +279,7 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
       Handler {
          export:  "ui-handler",
          grant:   None,
-         methods: &["ui_event", "render"],
+         methods: &["ui_event", "render", "action_visible", "message_action"],
          items:   quote! {
             async fn ui_event(
                _tag: Tag,
@@ -291,6 +291,19 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
             /// What a decorator draws for item `id`.
             fn render(_tag: Tag, _id: u64) -> Option<#imports::ui::Rendered> {
                None
+            }
+
+            /// Whether a `conditional` message action shows for `message`.
+            fn action_visible(_tag: Tag, _message: &#imports::entities::Message) -> bool {
+               true
+            }
+
+            /// `child` is the index of the submenu row pressed, if one was.
+            async fn message_action(
+               _tag: Tag,
+               _child: Option<u32>,
+               _message: &#imports::entities::Message,
+            ) {
             }
          },
          forward: quote! {
@@ -308,6 +321,22 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
 
                fn render(tag: u32, id: u64) -> Option<#imports::ui::Rendered> {
                   <#ty as Plugin>::render(Tag::try_from(tag).ok()?, id)
+               }
+
+               fn action_visible(tag: u32, message: &#imports::entities::Message) -> bool {
+                  Tag::try_from(tag)
+                     .is_ok_and(|tag| <#ty as Plugin>::action_visible(tag, message))
+               }
+
+               async fn on_message_action(
+                  tag: u32,
+                  child: Option<u32>,
+                  message: &#imports::entities::Message,
+               ) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::message_action(tag, child, message).await;
                }
             }
          },

@@ -151,8 +151,33 @@ interface ui {
       invalidate: func(id: option<snowflake>);
    }
 
+   /// A row in a menu or a picker.
+   record choice {
+      label: string,
+      icon: option<icon>,
+      danger: bool,
+   }
+
+   /// A row in the message long-press menu, above Delete. The menu closes on press.
+   record message-action {
+      row: choice,
+      priority: s32,
+      /// Asks `ui-handler.action-visible` for each message the menu opens on.
+      conditional: bool,
+      /// Makes the row a submenu on Desktop. Phones show `row` alone and press it.
+      children: list<choice>,
+   }
+
+   /// Dropping it takes the row down.
+   resource action;
+
    mount: func(slot: slot, root: borrow<node>) -> result<mounted, ui-error>;
    decorate: func(tag: u32, where: decoration, priority: s32) -> result<decorator, ui-error>;
+   add-message-action: func(tag: u32, action: message-action) -> result<action, ui-error>;
+   /// Without `message`, a list of `options` like Discord's message menu. With it, a dialog
+   /// with the text and up to three buttons, the first the main one. The index picked, or
+   /// `none` when dismissed.
+   choose: async func(title: option<string>, message: option<string>, options: list<choice>) -> option<u32>;
 
    /// The channel open on screen, which composer and header buttons act on.
    current-place: func() -> place;
@@ -166,6 +191,7 @@ interface ui {
 interface ui-handler {
    use types.{snowflake, place};
    use ui.{rendered};
+   use entities.{message};
 
    variant event {
       press,
@@ -179,4 +205,8 @@ interface ui-handler {
    /// Runs off Discord's UI threads but blocks a drawing worker, so it answers from what the plugin
    /// already knows and calls `decorator.invalidate` once it learns more.
    render: func(tag: u32, id: snowflake) -> option<rendered>;
+   /// Whether `conditional` action `tag` shows for `message`, asked as its menu opens.
+   action-visible: func(tag: u32, message: borrow<message>) -> bool;
+   /// `child` is the index of the submenu row pressed, if one was.
+   on-message-action: async func(tag: u32, child: option<u32>, message: borrow<message>);
 }

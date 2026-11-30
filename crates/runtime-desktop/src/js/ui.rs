@@ -147,6 +147,7 @@ impl DesktopAction<'_> {
          priority:    self.priority,
          has_visible: self.visible.is_some(),
          parent:      self.parent,
+         owner:       context_menu::Owner::Js,
       }
    }
 }
