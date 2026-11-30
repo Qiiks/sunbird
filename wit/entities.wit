@@ -7,6 +7,7 @@ package sunbird:plugin@0.1.0;
 /// rewrite, an intercepted request, or an intercepted response. Elsewhere they return `read-only`.
 interface entities {
    use types.{snowflake};
+   use json.{value};
 
    enum edit-error {
       read-only,
@@ -101,7 +102,7 @@ interface entities {
       /// A writable copy of this message that outlives the handler, for `rewrite.enqueue-update`.
       detach: func() -> result<message, edit-error>;
       /// The message as Discord's JSON, for fields the typed views miss.
-      raw-json: func() -> string;
+      json: func() -> value;
    }
 
    /// A request or response body.
@@ -113,5 +114,7 @@ interface entities {
       uploads: func() -> list<attachment>;
       /// The body as sent, for shapes the typed views miss. None when it is not UTF-8.
       text: func() -> option<string>;
+      /// None when the body is not JSON.
+      json: func() -> option<value>;
    }
 }

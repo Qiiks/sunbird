@@ -565,10 +565,9 @@ impl gateway::HostPayload for Guest {
       self.give(channels)
    }
 
-   fn raw_json(&mut self, payload: Resource<Payload>) -> String {
-      self
-         .field(&payload, |json| Some(json.to_string()))
-         .unwrap_or_default()
+   fn json(&mut self, payload: Resource<Payload>) -> wasmtime::Result<Resource<Entity>> {
+      let root = self.table.get(&payload)?.lease.root();
+      Ok(self.table.push(root)?)
    }
 
    fn drop(&mut self, payload: Resource<Payload>) -> wasmtime::Result<()> {
@@ -1029,12 +1028,13 @@ fn body_of(bytes: &[u8], writable: bool) -> (Lease, Body) {
    let text = std::str::from_utf8(bytes).ok().map(str::to_owned);
    let parsed = text
       .as_deref()
-      .and_then(|text| serde_json::from_str::<Json>(text).ok())
-      .unwrap_or(Json::Null);
-   let lease = Lease::new(&Doc::shared(parsed), writable);
+      .and_then(|text| serde_json::from_str::<Json>(text).ok());
+   let json = parsed.is_some();
+   let lease = Lease::new(&Doc::shared(parsed.unwrap_or(Json::Null)), writable);
    let body = Body {
       root: lease.root(),
       text,
+      json,
    };
    (lease, body)
 }

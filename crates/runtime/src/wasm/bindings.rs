@@ -2,6 +2,10 @@ wasmtime::component::bindgen!({
    path: "../../wit",
    world: "plugin",
    exports: { default: async | store },
+   imports: {
+      "sunbird:plugin/entities.[method]message.json": trappable,
+      "sunbird:plugin/gateway.[method]payload.json": trappable,
+   },
    with: {
       "sunbird:plugin/appearance.look": crate::wasm::appearance::Look,
       "sunbird:plugin/commands.command": crate::wasm::imports::Command,
@@ -14,6 +18,7 @@ wasmtime::component::bindgen!({
       "sunbird:plugin/entities.message": crate::wasm::entities::Entity,
       "sunbird:plugin/entities.user": crate::wasm::entities::Entity,
       "sunbird:plugin/gateway.payload": crate::wasm::imports::Payload,
+      "sunbird:plugin/json.value": crate::wasm::entities::Entity,
       "sunbird:plugin/gateway.subscription": crate::wasm::imports::Subscription,
       "sunbird:plugin/messages.pick-hook": crate::wasm::picks::PickHook,
       "sunbird:plugin/messages.send-hook": crate::wasm::imports::SendHook,

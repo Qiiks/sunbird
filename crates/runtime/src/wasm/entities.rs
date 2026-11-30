@@ -2,13 +2,16 @@
 //! host parsed once. A view is a path into the shared document, so fields a
 //! plugin never names pass through as Discord sent them.
 
-use std::sync::{
-   Arc,
-   Mutex,
-   PoisonError,
-   atomic::{
-      AtomicBool,
-      Ordering,
+use std::{
+   borrow::Cow,
+   sync::{
+      Arc,
+      Mutex,
+      PoisonError,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
    },
 };
 
@@ -86,13 +89,14 @@ impl Lease {
    }
 }
 
-#[derive(Clone, Copy)]
-enum Step {
-   Key(&'static str),
+#[derive(Clone)]
+pub enum Step {
+   Key(Cow<'static, str>),
    Index(usize),
 }
 
-/// Every `entities` resource: a path into a leased document.
+/// Every `entities` and `json` resource: a path into a leased document.
+#[derive(Clone)]
 pub struct Entity {
    lease: Lease,
    path:  Vec<Step>,
@@ -100,9 +104,9 @@ pub struct Entity {
 
 fn walk<'json>(mut json: &'json Json, path: &[Step]) -> Option<&'json Json> {
    for step in path {
-      json = match *step {
-         Step::Key(key) => json.get(key)?,
-         Step::Index(index) => json.get(index)?,
+      json = match step {
+         Step::Key(key) => json.get(key.as_ref())?,
+         Step::Index(index) => json.get(*index)?,
       };
    }
    Some(json)
@@ -110,16 +114,17 @@ fn walk<'json>(mut json: &'json Json, path: &[Step]) -> Option<&'json Json> {
 
 fn walk_mut<'json>(mut json: &'json mut Json, path: &[Step]) -> Option<&'json mut Json> {
    for step in path {
-      json = match *step {
-         Step::Key(key) => json.get_mut(key)?,
-         Step::Index(index) => json.get_mut(index)?,
+      json = match step {
+         Step::Key(key) => json.get_mut(key.as_ref())?,
+         Step::Index(index) => json.get_mut(*index)?,
       };
    }
    Some(json)
 }
 
 /// Discord sends ids as strings, and some clients send them as numbers.
-fn snowflake(json: &Json) -> Option<u64> {
+#[must_use]
+pub fn snowflake(json: &Json) -> Option<u64> {
    match json {
       Json::String(text) => text.parse().ok(),
       Json::Number(number) => number.as_u64(),
@@ -135,13 +140,21 @@ impl Entity {
       }
    }
 
-   fn child(&self, step: Step) -> Self {
+   #[must_use]
+   pub fn child(&self, step: Step) -> Self {
       let mut path = self.path.clone();
       path.push(step);
       self.at(path)
    }
 
-   fn read<R>(&self, read: impl FnOnce(&Json) -> Option<R>) -> Option<R> {
+   /// The child at `step`, when the document has one there.
+   #[must_use]
+   pub fn existing(&self, step: Step) -> Option<Self> {
+      let child = self.child(step);
+      child.read(|_| Some(())).map(|()| child)
+   }
+
+   pub fn read<R>(&self, read: impl FnOnce(&Json) -> Option<R>) -> Option<R> {
       let doc = self
          .lease
          .doc
@@ -166,7 +179,7 @@ impl Entity {
    fn object(&self, key: &'static str) -> Option<Self> {
       self
          .read(|json| json.get(key)?.is_object().then_some(()))
-         .map(|()| self.child(Step::Key(key)))
+         .map(|()| self.child(Step::Key(Cow::Borrowed(key))))
    }
 
    /// Each object in the array at `key`, followed by `then`.
@@ -177,7 +190,7 @@ impl Entity {
       (0..count)
          .map(|index| {
             let mut path = self.path.clone();
-            path.extend([Step::Key(key), Step::Index(index)]);
+            path.extend([Step::Key(Cow::Borrowed(key)), Step::Index(index)]);
             path.extend_from_slice(then);
             self.at(path)
          })
@@ -185,7 +198,13 @@ impl Entity {
          .collect()
    }
 
-   fn edit(&self, edit: impl FnOnce(&mut Map<String, Json>)) -> Result<(), EditError> {
+   pub fn edit(&self, edit: impl FnOnce(&mut Map<String, Json>)) -> Result<(), EditError> {
+      self.edit_value(|json| json.as_object_mut().map(edit))
+   }
+
+   /// Edits the value this entity points at. `edit` returning None leaves the
+   /// document unchanged and reads as too late, like a vanished path.
+   pub fn edit_value<R>(&self, edit: impl FnOnce(&mut Json) -> Option<R>) -> Result<R, EditError> {
       if !self.lease.writable {
          return Err(EditError::ReadOnly);
       }
@@ -197,13 +216,12 @@ impl Entity {
          .doc
          .lock()
          .unwrap_or_else(PoisonError::into_inner);
-      let object = walk_mut(&mut doc.parsed, &self.path)
-         .and_then(Json::as_object_mut)
+      let edited = walk_mut(&mut doc.parsed, &self.path)
+         .and_then(edit)
          .ok_or(EditError::TooLate)?;
-      edit(object);
       doc.changed = true;
       drop(doc);
-      Ok(())
+      Ok(edited)
    }
 
    /// The JSON this entity points at.
@@ -278,8 +296,8 @@ impl Entity {
 
       match shape {
          Some(Shape::List(inner)) => nested(&[], inner),
-         Some(Shape::Search(inner)) => nested(&[Step::Key("messages")], inner),
-         Some(Shape::Pins) => self.each("items", &[Step::Key("message")]),
+         Some(Shape::Search(inner)) => nested(&[Step::Key(Cow::Borrowed("messages"))], inner),
+         Some(Shape::Pins) => self.each("items", &[Step::Key(Cow::Borrowed("message"))]),
          Some(Shape::One) => vec![self.at(self.path.clone())],
          Some(Shape::None) | None => Vec::new(),
       }
@@ -691,7 +709,7 @@ impl entities::HostMessage for Guest {
    fn snapshots(&mut self, message: Resource<Entity>) -> Vec<Resource<Entity>> {
       let snapshots = self
          .with_entity(&message, |message| {
-            message.each("message_snapshots", &[Step::Key("message")])
+            message.each("message_snapshots", &[Step::Key(Cow::Borrowed("message"))])
          })
          .unwrap_or_default();
       self.give(snapshots)
@@ -738,11 +756,9 @@ impl entities::HostMessage for Guest {
       self.table.push(copy).map_err(|_| EditError::TooLate)
    }
 
-   fn raw_json(&mut self, message: Resource<Entity>) -> String {
-      self
-         .with_entity(&message, |message| message.read(|json| Some(json.to_string())))
-         .flatten()
-         .unwrap_or_default()
+   fn json(&mut self, message: Resource<Entity>) -> wasmtime::Result<Resource<Entity>> {
+      let view = self.table.get(&message)?.clone();
+      Ok(self.table.push(view)?)
    }
 
    fn drop(&mut self, message: Resource<Entity>) -> wasmtime::Result<()> {
@@ -754,6 +770,8 @@ impl entities::HostMessage for Guest {
 pub struct Body {
    pub root: Entity,
    pub text: Option<String>,
+   /// Whether `text` parsed as JSON.
+   pub json: bool,
 }
 
 impl entities::HostBody for Guest {
@@ -777,6 +795,12 @@ impl entities::HostBody for Guest {
       self.table.get(&body).ok()?.text.clone()
    }
 
+   fn json(&mut self, body: Resource<Body>) -> Option<Resource<Entity>> {
+      let body = self.table.get(&body).ok()?;
+      let root = body.json.then(|| body.root.clone());
+      self.give_one(root)
+   }
+
    fn drop(&mut self, body: Resource<Body>) -> wasmtime::Result<()> {
       self.table.delete(body)?;
       Ok(())
@@ -794,7 +818,7 @@ pub fn channels(root: &Entity, name: &str) -> Vec<Entity> {
          (0..guilds)
             .flat_map(|index| {
                root
-                  .child(Step::Key("guilds"))
+                  .child(Step::Key(Cow::Borrowed("guilds")))
                   .child(Step::Index(index))
                   .each("channels", &[])
             })
