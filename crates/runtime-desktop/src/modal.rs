@@ -8,10 +8,7 @@
 //! overlays.
 
 use std::{
-   collections::{
-      BTreeSet,
-      HashMap,
-   },
+   collections::HashMap,
    ffi::c_void,
    mem::MaybeUninit,
    ops::{
@@ -3183,8 +3180,8 @@ impl Tree<'_> {
                action,
             )
          },
-         PageKind::Icon(IconSpec::Svg(svg)) => {
-            let path = crate::icons::register(svg)?;
+         PageKind::Icon(icon @ (IconSpec::Svg(_) | IconSpec::Mana(_))) => {
+            let path = crate::icons::path(icon)?;
             let mut icon = gpui::svg_any(path, gpui_px(20.0), argb_to_hsla(col_muted()))?;
             let mut wrap = gpui::raw_div()?;
             gpui::push_any(&mut wrap, &mut icon).then_some(wrap)
@@ -3199,7 +3196,7 @@ impl Tree<'_> {
             });
             Some(line)
          },
-         PageKind::Icon(IconSpec::Mana(_) | IconSpec::Url(_)) | PageKind::Image { .. } => None,
+         PageKind::Icon(IconSpec::Url(_)) | PageKind::Image { .. } => None,
       }
    }
 
@@ -3243,7 +3240,8 @@ impl Tree<'_> {
       let field = PageFieldSpec {
          id: &id,
          initial: text,
-         placeholder: interned(placeholder),
+         // A GPUI field keeps its placeholder as a static `SharedString`.
+         placeholder: gpui::intern_str(placeholder),
          multiline,
          on_change: &on_change,
       };
@@ -3295,20 +3293,6 @@ struct PageFieldSpec<'a> {
    placeholder: &'static str,
    multiline:   bool,
    on_change:   &'a Arc<dyn Fn(String) + Send + Sync>,
-}
-
-/// `text` with a static lifetime: a GPUI field keeps its placeholder as a
-/// static `SharedString`, so each distinct placeholder is leaked once.
-fn interned(text: &str) -> &'static str {
-   static SEEN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
-
-   let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
-   if let Some(found) = seen.get(text) {
-      return found;
-   }
-   let leaked: &'static str = Box::leak(text.into());
-   seen.insert(leaked);
-   leaked
 }
 
 /// A [`ModalSection::Field`]: its label, description, and text box.

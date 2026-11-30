@@ -416,6 +416,12 @@ fn message_json(message_id: u64, channel_id: u64) -> String {
 /// Mana's icon names in id order, from [`icon_names`].
 static ICON_NAMES: OnceLock<Vec<String>> = OnceLock::new();
 
+/// `icon`'s name in the running build's Mana set, as [`map_icon`] reads it.
+pub fn mana_name(icon: &str) -> Option<&'static str> {
+   let id = map_icon(Some(icon))?;
+   ICON_NAMES.get()?.get(usize::from(id)).map(String::as_str)
+}
+
 /// A plugin's icon as a Mana icon id: `res://ic_mana_angle_brackets` is
 /// `AngleBrackets`. Without an icon, the puzzle piece mobile shows too.
 pub fn map_icon(icon: Option<&str>) -> Option<u16> {

@@ -644,10 +644,7 @@ impl Platform for Desktop {
       let label = button.label.clone();
       match slot {
          Some(MountSlot::ComposerActions) => {
-            let icon = match &button.icon {
-               Some(IconSpec::Svg(svg)) => icons::register(svg),
-               Some(IconSpec::Mana(_) | IconSpec::Url(_)) | None => None,
-            };
+            let icon = button.icon.as_ref().and_then(icons::path);
             buttons::set(buttons::Button {
                id,
                label,
