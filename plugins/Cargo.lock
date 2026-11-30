@@ -48,6 +48,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "collapse-channels"
+version = "0.2.1"
+dependencies = [
+ "sunbird-sdk",
+ "talc",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "dearrow"
 version = "0.3.0"
 dependencies = [
@@ -314,6 +323,17 @@ dependencies = [
 name = "read-all"
 version = "1.0.0"
 dependencies = [
+ "serde_json",
+ "sunbird-sdk",
+ "talc",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "relationship-notifier"
+version = "1.0.0"
+dependencies = [
+ "serde",
  "serde_json",
  "sunbird-sdk",
  "talc",
