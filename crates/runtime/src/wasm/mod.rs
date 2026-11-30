@@ -16,6 +16,7 @@ mod bindings;
 pub mod endpoint;
 pub mod entities;
 pub mod imports;
+pub mod regex;
 
 use std::{
    collections::{
@@ -123,7 +124,7 @@ struct Manifest {
 }
 
 /// One interface a plugin may import, and the grant that allows it.
-const GRANTED: [(&str, Option<Permission>); 18] = [
+const GRANTED: [(&str, Option<Permission>); 19] = [
    ("types", None),
    ("entities", None),
    ("host", None),
@@ -133,6 +134,7 @@ const GRANTED: [(&str, Option<Permission>); 18] = [
    ("ui", None),
    ("tweaks", None),
    ("commands", None),
+   ("regex", None),
    ("gateway", Some(Permission::Gateway)),
    ("stores", Some(Permission::Gateway)),
    ("rewrite", Some(Permission::Rewrite)),

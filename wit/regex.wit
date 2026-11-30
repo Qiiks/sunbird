@@ -1,0 +1,20 @@
+package sunbird:plugin@0.1.0;
+
+/// JavaScript regular expressions, run by the host so a plugin carries no regex engine.
+interface regex {
+   flags pattern-flags {
+      /// `g`: `replace` replaces every match.
+      global,
+      ignore-case,
+      multiline,
+      dot-all,
+      unicode,
+   }
+
+   resource pattern {
+      /// As `new RegExp(source, flags)`, with the syntax error's text on failure.
+      parse: static func(source: string, %flags: pattern-flags) -> result<pattern, string>;
+      /// As `text.replace(pattern, replacement)`, with `$&`, `$1`, `$<name>`, `` $` `` and `$'`.
+      replace: func(text: string, replacement: string) -> string;
+   }
+}

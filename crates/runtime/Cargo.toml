@@ -23,6 +23,7 @@ rquickjs = { features = [ "bindgen" ], workspace = true }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 futures    = { workspace = true }
+regress    = { workspace = true }
 wasmparser = { workspace = true }
 wasmtime   = { workspace = true }
 
