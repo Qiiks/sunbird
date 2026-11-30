@@ -90,7 +90,7 @@ fn icon(on: bool) -> Icon {
    if desktop() {
       Icon::Svg(glyph(EYE, !on))
    } else {
-      Icon::Mana("ic_mana_image_spoiler".to_owned())
+      Icon::Mana("ImageSpoiler".to_owned())
    }
 }
 
