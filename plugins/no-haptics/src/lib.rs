@@ -34,7 +34,7 @@ impl Plugin for NoHaptics {
          Err(err) => {
             write(
                Level::Warn,
-               &format!("haptics cannot be turned off here: {err:?}"),
+               &format!("haptics cannot be turned off here: {}", err.name()),
             )
          },
       }

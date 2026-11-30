@@ -33,7 +33,10 @@ impl Plugin for SendAndForget {
          Err(err) => {
             write(
                Level::Warn,
-               &format!("the forward dialog is unavailable on this build of Phoenix: {err:?}"),
+               &format!(
+                  "the forward dialog is unavailable on this build of Phoenix: {}",
+                  err.name()
+               ),
             )
          },
       }

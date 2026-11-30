@@ -25,48 +25,102 @@ sunbird_sdk::plugin! {
    author: "mantikafasi",
 }
 
-struct Switch {
-   key:         &'static str,
-   title:       &'static str,
-   description: &'static str,
-   id:          &'static str,
-   default:     bool,
+#[derive(Clone, Copy)]
+enum Switch {
+   Gift,
+   Voice,
 }
 
-const SWITCHES: [Switch; 2] = [
-   Switch {
-      key:         "gift",
-      title:       "Hide Gift button",
-      description: "Remove the Nitro Gift button from the chat composer",
-      id:          "composer.gift",
-      default:     true,
-   },
-   Switch {
-      key:         "voice",
-      title:       "Hide Voice Message button",
-      description: "Remove the Record Voice Message button from the chat composer",
-      id:          "Record Voice Message",
-      default:     false,
-   },
-];
+impl std::str::FromStr for Switch {
+   type Err = ();
 
-thread_local! {
-   static HELD: RefCell<[Option<Held>; 2]> = const { RefCell::new([None, None]) };
+   fn from_str(key: &str) -> Result<Self, Self::Err> {
+      Self::ALL
+         .into_iter()
+         .find(|switch| switch.key() == key)
+         .ok_or(())
+   }
 }
 
-fn sync(index: usize, on: bool) {
-   HELD.with_borrow_mut(|held| {
-      match (on, held[index].is_some()) {
+impl Switch {
+   const ALL: [Switch; 2] = [Self::Gift, Self::Voice];
+
+   const fn index(self) -> usize {
+      self as usize
+   }
+
+   const fn key(self) -> &'static str {
+      match self {
+         Self::Gift => "gift",
+         Self::Voice => "voice",
+      }
+   }
+
+   const fn title(self) -> &'static str {
+      match self {
+         Self::Gift => "Hide Gift button",
+         Self::Voice => "Hide Voice Message button",
+      }
+   }
+
+   const fn description(self) -> &'static str {
+      match self {
+         Self::Gift => "Remove the Nitro Gift button from the chat composer",
+         Self::Voice => "Remove the Record Voice Message button from the chat composer",
+      }
+   }
+
+   const fn default(self) -> bool {
+      match self {
+         Self::Gift => true,
+         Self::Voice => false,
+      }
+   }
+
+   const fn id(self) -> &'static str {
+      match self {
+         Self::Gift => "composer.gift",
+         Self::Voice => "Record Voice Message",
+      }
+   }
+
+   fn spec(self) -> Spec {
+      Spec {
+         key:         self.key().to_owned(),
+         title:       self.title().to_owned(),
+         description: Some(self.description().to_owned()),
+         kind:        Kind::Switch(self.default()),
+      }
+   }
+
+   fn hold(self) -> Result<Held, &'static str> {
+      hide(self.id()).map_err(|err| err.name())
+   }
+}
+
+#[derive(Default)]
+struct State {
+   held: [Option<Held>; 2],
+}
+
+impl State {
+   fn sync(&mut self, switch: Switch, on: bool) {
+      let held = &mut self.held[switch.index()];
+      match (on, held.is_some()) {
          (true, false) => {
-            match hide(SWITCHES[index].id) {
-               Ok(hold) => held[index] = Some(hold),
-               Err(err) => write(Level::Warn, &format!("{}: {err:?}", SWITCHES[index].id)),
+            match switch.hold() {
+               Ok(hold) => *held = Some(hold),
+               Err(err) => write(Level::Warn, &format!("{}: {}", switch.id(), err)),
             }
          },
-         (false, true) => held[index] = None,
+         (false, true) => *held = None,
          (true, true) | (false, false) => {},
       }
-   });
+   }
+}
+
+thread_local! {
+   static STATE: RefCell<State> = const { RefCell::new(State { held: [const { None }; 2] }) };
 }
 
 struct HideComposerButtons;
@@ -74,33 +128,26 @@ struct HideComposerButtons;
 impl Plugin for HideComposerButtons {
    async fn init() -> Result<(), String> {
       settings::define(
-         &SWITCHES
+         &Switch::ALL
             .iter()
-            .map(|switch| {
-               Spec {
-                  key:         switch.key.to_owned(),
-                  title:       switch.title.to_owned(),
-                  description: Some(switch.description.to_owned()),
-                  kind:        Kind::Switch(switch.default),
-               }
-            })
+            .map(|switch| switch.spec())
             .collect::<Vec<_>>(),
       );
-      for (index, switch) in SWITCHES.iter().enumerate() {
-         let on = match settings::get(switch.key) {
-            Value::Switch(on) => on,
-            Value::Text(_) | Value::Number(_) | Value::None => switch.default,
-         };
-         sync(index, on);
-      }
+      STATE.with_borrow_mut(|state| {
+         for switch in Switch::ALL {
+            let on = match settings::get(switch.key()) {
+               Value::Switch(on) => on,
+               Value::Text(_) | Value::Number(_) | Value::None => switch.default(),
+            };
+            state.sync(switch, on);
+         }
+      });
       Ok(())
    }
 
    async fn setting_changed(key: String, value: Value) {
-      if let (Some(index), Value::Switch(on)) =
-         (SWITCHES.iter().position(|switch| switch.key == key), value)
-      {
-         sync(index, on);
+      if let (Ok(switch), Value::Switch(on)) = (key.parse(), value) {
+         STATE.with_borrow_mut(|state| state.sync(switch, on));
       }
    }
 }

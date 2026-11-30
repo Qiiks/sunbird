@@ -227,8 +227,8 @@ impl Plugin for ClearUrls {
             author:  None,
          }
       };
-      let create = intercept(0, Event::MessageCreate, all()).map_err(|err| format!("{err:?}"))?;
-      let update = intercept(0, Event::MessageUpdate, all()).map_err(|err| format!("{err:?}"))?;
+      let create = intercept(0, Event::MessageCreate, all())?;
+      let update = intercept(0, Event::MessageUpdate, all())?;
       HOOKS.set(Some(Hooks {
          _rewrites: [create, update],
          _send:     hook_send(0),

@@ -1,12 +1,13 @@
-use std::cell::{
-   Cell,
-   RefCell,
-};
+use std::cell::RefCell;
 
 use exports::sunbird::plugin::{
    discord_write_handler,
    messages_handler,
    ui_handler,
+};
+use serde_json::{
+   Map,
+   Value,
 };
 use sunbird::plugin::{
    discord::{
@@ -29,7 +30,7 @@ use sunbird::plugin::{
       self,
       Kind,
       Spec,
-      Value,
+      Value as SettingValue,
    },
    storage,
    types::{
@@ -110,32 +111,52 @@ fn look(on: bool) -> Component {
    })
 }
 
-struct Toggle {
-   node:     Node,
-   _mounted: Mounted,
-}
+#[derive(Clone)]
+struct Outgoing(Map<String, Value>);
 
-struct Hooks {
-   _send:        SendHook,
-   _interceptor: Interceptor,
-}
-
-thread_local! {
-   static ON: Cell<bool> = const { Cell::new(false) };
-   static BUTTON: RefCell<Option<Toggle>> = const { RefCell::new(None) };
-   static HOOKS: RefCell<Option<Hooks>> = const { RefCell::new(None) };
-}
-
-fn set(on: bool) {
-   ON.set(on);
-   if let Err(err) = storage::set(KEY, if on { "true" } else { "false" }) {
-      write(Level::Warn, &format!("saving {KEY}: {err:?}"));
+impl Outgoing {
+   fn from_body(body: &str) -> Option<Self> {
+      let map = serde_json::from_str::<Map<String, Value>>(body).ok()?;
+      Some(Outgoing(map))
    }
-   BUTTON.with_borrow(|button| {
-      if let Some(button) = button {
-         let _ = button.node.update(&look(on));
+
+   fn content(&self) -> Option<&str> {
+      self.0.get("content")?.as_str()
+   }
+
+   fn set_content(&mut self, content: String) {
+      self.0.insert("content".to_owned(), Value::String(content));
+   }
+
+   fn attachments_mut(&mut self) -> Option<&mut Vec<Value>> {
+      self.0.get_mut("attachments")?.as_array_mut()
+   }
+
+   fn spoilerize(&mut self) -> bool {
+      let mut changed = false;
+      if let Some(content) = self.content()
+         && let Some(wrapped) = wrap_text(content)
+      {
+         self.set_content(wrapped);
+         changed = true;
       }
-   });
+      if let Some(attachments) = self.attachments_mut() {
+         for attachment in attachments.iter_mut() {
+            let Some(filename) = attachment.get("filename").and_then(Value::as_str) else {
+               continue;
+            };
+            if !filename.starts_with("SPOILER_") {
+               attachment["filename"] = Value::String(format!("SPOILER_{filename}"));
+               changed = true;
+            }
+         }
+      }
+      changed
+   }
+
+   fn json(&self) -> String {
+      serde_json::to_string(&self.0).unwrap_or_default()
+   }
 }
 
 fn wrap_text(text: &str) -> Option<String> {
@@ -147,6 +168,42 @@ fn wrap_text(text: &str) -> Option<String> {
       return None;
    }
    Some(format!("||{text}||"))
+}
+
+struct Toggle {
+   node:     Node,
+   _mounted: Mounted,
+}
+
+struct Hooks {
+   _send:        SendHook,
+   _interceptor: Interceptor,
+}
+
+struct State {
+   on:     bool,
+   button: Option<Toggle>,
+   hooks:  Option<Hooks>,
+}
+
+impl State {
+   fn set(&mut self, on: bool) {
+      self.on = on;
+      if let Err(err) = storage::set(KEY, if on { "true" } else { "false" }) {
+         write(Level::Warn, &format!("saving {KEY}: {}", err.name()));
+      }
+      if let Some(button) = &self.button {
+         let _ = button.node.update(&look(on));
+      }
+   }
+}
+
+thread_local! {
+   static STATE: RefCell<State> = const { RefCell::new(State {
+      on:     false,
+      button: None,
+      hooks:  None,
+   }) };
 }
 
 struct SpoilerMode;
@@ -165,36 +222,41 @@ impl Plugin for SpoilerMode {
          kind:        Kind::Switch(saved),
       }]);
       let on = match settings::get(KEY) {
-         Value::Switch(on) => on,
+         SettingValue::Switch(on) => on,
          _ => saved,
       };
-      ON.set(on);
+      STATE.with_borrow_mut(|state| state.on = on);
 
-      let node = Node::create(0, &look(on)).map_err(|err| format!("{err:?}"))?;
+      let node = Node::create(0, &look(on))?;
       match mount(Slot::ComposerActions, &node) {
          Ok(mounted) => {
-            BUTTON.set(Some(Toggle {
-               node,
-               _mounted: mounted,
-            }));
+            STATE.with_borrow_mut(|state| {
+               state.button = Some(Toggle {
+                  node,
+                  _mounted: mounted,
+               });
+            });
          },
-         Err(err) => write(Level::Info, &format!("no composer button: {err:?}")),
+         Err(err) => write(Level::Info, &format!("no composer button: {}", err.name())),
       }
 
-      HOOKS.set(Some(Hooks {
-         _send:        hook_send(0),
-         _interceptor: intercept_requests(0, &Route {
-            method:   Some(Method::Post),
-            prefix:   Some("/channels/".to_owned()),
-            suffix:   Some("/messages".to_owned()),
-            contains: None,
-         }),
-      }));
+      STATE.with_borrow_mut(|state| {
+         state.hooks = Some(Hooks {
+            _send:        hook_send(0),
+            _interceptor: intercept_requests(0, &Route {
+               method:   Some(Method::Post),
+               prefix:   Some("/channels/".to_owned()),
+               suffix:   Some("/messages".to_owned()),
+               contains: None,
+            }),
+         });
+      });
       Ok(())
    }
 
    fn send(_tag: u32, text: String, _place: Place) -> messages_handler::Verdict {
-      if !ON.get() {
+      let on = STATE.with_borrow(|state| state.on);
+      if !on {
          return messages_handler::Verdict::Keep;
       }
       match wrap_text(&text) {
@@ -204,54 +266,33 @@ impl Plugin for SpoilerMode {
    }
 
    fn discord_request(_tag: u32, request: Request) -> discord_write_handler::RequestVerdict {
-      if !ON.get() {
+      let on = STATE.with_borrow(|state| state.on);
+      if !on {
          return discord_write_handler::RequestVerdict::Keep;
       }
       let Some(body) = request.body.as_deref() else {
          return discord_write_handler::RequestVerdict::Keep;
       };
-      let Ok(mut payload) = serde_json::from_str::<serde_json::Value>(body) else {
+      let Some(mut payload) = Outgoing::from_body(body) else {
          return discord_write_handler::RequestVerdict::Keep;
       };
-      let mut changed = false;
-      if let Some(content) = payload.get("content").and_then(|content| content.as_str()) {
-         if let Some(wrapped) = wrap_text(content) {
-            payload["content"] = serde_json::Value::String(wrapped);
-            changed = true;
-         }
-      }
-      if let Some(attachments) = payload
-         .get_mut("attachments")
-         .and_then(|attachments| attachments.as_array_mut())
-      {
-         for attachment in attachments.iter_mut() {
-            if let Some(filename) = attachment
-               .get("filename")
-               .and_then(|filename| filename.as_str())
-            {
-               if !filename.starts_with("SPOILER_") {
-                  attachment["filename"] = serde_json::Value::String(format!("SPOILER_{filename}"));
-                  changed = true;
-               }
-            }
-         }
-      }
-      if changed {
-         discord_write_handler::RequestVerdict::Body(payload.to_string())
+      if payload.spoilerize() {
+         discord_write_handler::RequestVerdict::Body(payload.json())
       } else {
          discord_write_handler::RequestVerdict::Keep
       }
    }
 
-   async fn setting_changed(key: String, value: Value) {
-      if let (KEY, Value::Switch(on)) = (key.as_str(), value) {
-         set(on);
+   async fn setting_changed(key: String, value: SettingValue) {
+      if let (KEY, SettingValue::Switch(on)) = (key.as_str(), value) {
+         STATE.with_borrow_mut(|state| state.set(on));
       }
    }
 
    async fn ui_event(_tag: u32, event: ui_handler::Event, _place: Place) {
       if let ui_handler::Event::Press = event {
-         set(!ON.get());
+         let on = STATE.with_borrow(|state| state.on);
+         STATE.with_borrow_mut(|state| state.set(!on));
       }
    }
 }

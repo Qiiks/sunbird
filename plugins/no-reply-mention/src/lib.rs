@@ -1,6 +1,10 @@
 use std::cell::RefCell;
 
 use exports::sunbird::plugin::discord_write_handler;
+use serde_json::{
+   Map,
+   Value as Json,
+};
 use sunbird::plugin::{
    discord::{
       Interceptor,
@@ -19,17 +23,49 @@ sunbird_sdk::plugin! {
    author: "amaanq",
 }
 
-const TAG: u32 = 0;
-
 thread_local! {
    static HOOK: RefCell<Option<Interceptor>> = const { RefCell::new(None) };
+}
+
+struct MessagePost(Map<String, Json>);
+
+impl std::fmt::Display for MessagePost {
+   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+      match serde_json::to_string(&self.0) {
+         Ok(text) => f.write_str(&text),
+         Err(_) => Err(std::fmt::Error),
+      }
+   }
+}
+
+impl MessagePost {
+   fn without_reply_mention(&mut self) -> bool {
+      let Some(reference) = self.0.get("message_reference") else {
+         return false;
+      };
+      if reference.is_null() {
+         return false;
+      }
+      let mentions = self
+         .0
+         .entry("allowed_mentions".to_owned())
+         .or_insert_with(|| Json::Object(Map::new()));
+      let Some(mentions) = mentions.as_object_mut() else {
+         return false;
+      };
+      if matches!(mentions.get("replied_user"), Some(Json::Bool(false))) {
+         return false;
+      }
+      mentions.insert("replied_user".to_owned(), Json::Bool(false));
+      true
+   }
 }
 
 struct NoReplyMention;
 
 impl Plugin for NoReplyMention {
    async fn init() -> Result<(), String> {
-      let hook = intercept_requests(TAG, &Route {
+      let hook = intercept_requests(0, &Route {
          method:   Some(Method::Post),
          prefix:   Some("/channels/".to_owned()),
          suffix:   Some("/messages".to_owned()),
@@ -43,27 +79,16 @@ impl Plugin for NoReplyMention {
       let Some(body) = request.body else {
          return discord_write_handler::RequestVerdict::Keep;
       };
-      let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&body) else {
+      let Ok(json) = serde_json::from_str::<Json>(&body) else {
          return discord_write_handler::RequestVerdict::Keep;
       };
-      if !json.get("message_reference").is_some_and(|r| !r.is_null()) {
-         return discord_write_handler::RequestVerdict::Keep;
-      }
-      let mut mentions = json
-         .get("allowed_mentions")
-         .cloned()
-         .unwrap_or(serde_json::Value::Object(Default::default()));
-      if matches!(
-         mentions.get("replied_user"),
-         Some(serde_json::Value::Bool(false))
-      ) {
-         return discord_write_handler::RequestVerdict::Keep;
-      }
-      let Some(obj) = mentions.as_object_mut() else {
+      let Json::Object(map) = json else {
          return discord_write_handler::RequestVerdict::Keep;
       };
-      obj.insert("replied_user".to_owned(), serde_json::Value::Bool(false));
-      json["allowed_mentions"] = mentions;
+      let mut json = MessagePost(map);
+      if !json.without_reply_mention() {
+         return discord_write_handler::RequestVerdict::Keep;
+      }
       discord_write_handler::RequestVerdict::Body(json.to_string())
    }
 }

@@ -1,8 +1,15 @@
-use std::cell::{
-   Cell,
-   RefCell,
+use std::{
+   cell::RefCell,
+   collections::{
+      BTreeMap,
+      HashSet,
+   },
 };
 
+use serde::{
+   Deserialize,
+   Serialize,
+};
 use serde_json::{
    Value,
    json,
@@ -22,6 +29,10 @@ use sunbird::plugin::{
    http::{
       Method as HttpMethod,
       Request as HttpRequest,
+   },
+   log::{
+      Level,
+      write,
    },
    settings::{
       self,
@@ -81,14 +92,71 @@ const PROVIDER_NAMES: [(&str, &str); 17] = [
    ("bunny", "Bunny"),
 ];
 
+#[derive(Deserialize, Serialize)]
+struct BadgeEntry {
+   #[serde(rename = "mod", skip_serializing_if = "Option::is_none")]
+   mod_name: Option<String>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   badge:    Option<String>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   tooltip:  Option<String>,
+}
+
+#[derive(Clone)]
 struct Badge {
    uri:    String,
    name:   String,
    source: String,
 }
 
-fn is_record(value: &Value) -> bool {
-   value.is_object()
+impl Badge {
+   fn id(&self) -> u64 {
+      let mut hash: u32 = 2166136261;
+      for ch in self.uri.chars() {
+         hash ^= ch as u32;
+         hash = hash.wrapping_mul(16777619);
+      }
+      BADGE_ID_BASE + u64::from(hash % 1_000_000_000)
+   }
+
+   fn animated(&self) -> bool {
+      let lower = self.uri.to_ascii_lowercase();
+      let bytes = lower.as_bytes();
+      for (i, _) in lower.match_indices(".gif") {
+         let after = i + 4;
+         if after >= bytes.len() || matches!(bytes[after], b'?' | b'#') {
+            return true;
+         }
+      }
+      for (i, _) in lower.match_indices(".webp") {
+         let after = i + 5;
+         if after >= bytes.len() || matches!(bytes[after], b'?' | b'#') {
+            return true;
+         }
+      }
+      false
+   }
+
+   fn url(&self, animated: bool) -> String {
+      format!(
+         "https://cdn.discordapp.com/badge-icons/phx_u_{}{}",
+         to_hex(&self.uri),
+         if animated { ".gif" } else { ".png" }
+      )
+   }
+
+   fn display_name(&self) -> String {
+      if role_badge(&self.name)
+         && !self
+            .name
+            .to_ascii_lowercase()
+            .starts_with(&self.source.to_ascii_lowercase())
+      {
+         format!("{} {}", self.source, self.name)
+      } else {
+         self.name.clone()
+      }
+   }
 }
 
 fn allowed_art(uri: &str) -> bool {
@@ -96,7 +164,7 @@ fn allowed_art(uri: &str) -> bool {
    let Some(rest) = lower.strip_prefix("https://") else {
       return false;
    };
-   let Some(end) = rest.find(|c: char| c == '/' || c == ':' || c == '?' || c == '#') else {
+   let Some(end) = rest.find(['/', ':', '?', '#']) else {
       return false;
    };
    let host = &rest[..end];
@@ -121,23 +189,6 @@ fn to_hex(text: &str) -> String {
    out
 }
 
-fn badge_id(uri: &str) -> u64 {
-   let mut hash: u32 = 2166136261;
-   for ch in uri.chars() {
-      hash ^= ch as u32;
-      hash = hash.wrapping_mul(16777619);
-   }
-   BADGE_ID_BASE + u64::from(hash % 1_000_000_000)
-}
-
-fn badge_url(uri: &str, animated: bool) -> String {
-   format!(
-      "https://cdn.discordapp.com/badge-icons/phx_u_{}{}",
-      to_hex(uri),
-      if animated { ".gif" } else { ".png" }
-   )
-}
-
 fn provider_name(mod_name: &str) -> String {
    PROVIDER_NAMES
       .iter()
@@ -146,23 +197,11 @@ fn provider_name(mod_name: &str) -> String {
       .unwrap_or_else(|| mod_name.to_owned())
 }
 
-fn parse_badges(entries: &Value, badge_vault: bool) -> Vec<Badge> {
-   let Some(entries) = entries.as_array() else {
-      return vec![];
-   };
+fn parse_badges(entries: &[BadgeEntry], badge_vault: bool) -> Vec<Badge> {
    let mut badges = Vec::new();
-   let mut seen = std::collections::HashSet::new();
+   let mut seen = HashSet::new();
    for entry in entries {
-      if !is_record(entry) {
-         continue;
-      }
-      let Some(mod_raw) = entry.get("mod").and_then(Value::as_str) else {
-         continue;
-      };
-      let Some(badge_raw) = entry.get("badge").and_then(Value::as_str) else {
-         continue;
-      };
-      let Some(tooltip_raw) = entry.get("tooltip").and_then(Value::as_str) else {
+      let Some(mod_raw) = entry.mod_name.as_deref() else {
          continue;
       };
       let mod_name = mod_raw.trim().to_ascii_lowercase();
@@ -173,12 +212,15 @@ fn parse_badges(entries: &Value, badge_vault: bool) -> Vec<Badge> {
          continue;
       }
       let source = provider_name(&mod_name);
+      let Some(tooltip_raw) = entry.tooltip.as_deref() else {
+         continue;
+      };
       let name = tooltip_raw.trim().to_owned();
       let uri = ART_OVERRIDES
          .iter()
          .find(|(key, _)| *key == format!("{mod_name}:{}", name.to_ascii_lowercase()))
          .map(|(_, uri)| (*uri).to_owned())
-         .unwrap_or_else(|| badge_raw.trim().to_owned());
+         .unwrap_or_else(|| entry.badge.as_deref().unwrap_or("").trim().to_owned());
       if name.is_empty() || !allowed_art(&uri) || !seen.insert(uri.clone()) {
          continue;
       }
@@ -217,63 +259,47 @@ fn role_badge(name: &str) -> bool {
    false
 }
 
-fn animated_uri(uri: &str) -> bool {
-   let lower = uri.to_ascii_lowercase();
-   let bytes = lower.as_bytes();
-   for (i, _) in lower.match_indices(".gif") {
-      let after = i + 4;
-      if after >= bytes.len() || matches!(bytes[after], b'?' | b'#') {
-         return true;
-      }
-   }
-   for (i, _) in lower.match_indices(".webp") {
-      let after = i + 5;
-      if after >= bytes.len() || matches!(bytes[after], b'?' | b'#') {
-         return true;
-      }
-   }
-   false
+#[derive(Deserialize, Serialize)]
+struct Cache {
+   at:    u64,
+   users: BTreeMap<String, Vec<BadgeEntry>>,
 }
 
-fn display_name(badge: &Badge) -> String {
-   if role_badge(&badge.name)
-      && !badge
-         .name
-         .to_ascii_lowercase()
-         .starts_with(&badge.source.to_ascii_lowercase())
-   {
-      format!("{} {}", badge.source, badge.name)
-   } else {
-      badge.name.clone()
-   }
+#[derive(Deserialize)]
+struct ApiResponse {
+   users: BTreeMap<String, Vec<BadgeEntry>>,
 }
 
-thread_local! {
-   static USERS: RefCell<Value> = RefCell::new(Value::Object(serde_json::Map::new()));
-   static REFRESH_AT: Cell<u64> = const { Cell::new(0) };
-   static HOOKS: RefCell<Option<(Interceptor, Interceptor)>> = const { RefCell::new(None) };
+struct State {
+   users:      BTreeMap<String, Vec<BadgeEntry>>,
+   refresh_at: u64,
+   hooks:      Option<(Interceptor, Interceptor)>,
 }
 
 type Interceptor = sunbird::plugin::discord::Interceptor;
+
+thread_local! {
+   static STATE: RefCell<State> = const { RefCell::new(State {
+      users:      BTreeMap::new(),
+      refresh_at: 0,
+      hooks:      None,
+   }) };
+}
 
 fn read_cache() {
    let Some(json) = storage::get(CACHE_KEY) else {
       return;
    };
-   let Ok(cached) = serde_json::from_str::<Value>(&json) else {
+   let Ok(cached) = serde_json::from_str::<Cache>(&json) else {
       return;
    };
-   let Some(at) = cached.get("at").and_then(Value::as_u64) else {
-      return;
-   };
-   let Some(users) = cached.get("users").filter(|users| is_record(users)) else {
-      return;
-   };
-   if users.as_object().is_none_or(|map| map.is_empty()) {
+   if cached.users.is_empty() {
       return;
    }
-   USERS.set(users.clone());
-   REFRESH_AT.set(at + TTL);
+   STATE.with_borrow_mut(|state| {
+      state.users = cached.users;
+      state.refresh_at = cached.at + TTL;
+   });
 }
 
 async fn refresh_users() {
@@ -285,60 +311,85 @@ async fn refresh_users() {
    })
    .await;
    let Ok(response) = response else {
-      REFRESH_AT.set(now() + RETRY_DELAY);
+      STATE.with_borrow_mut(|state| state.refresh_at = now() + RETRY_DELAY);
       return;
    };
    if response.status != 200 {
-      REFRESH_AT.set(now() + RETRY_DELAY);
+      STATE.with_borrow_mut(|state| state.refresh_at = now() + RETRY_DELAY);
       return;
    }
-   let Ok(body) = serde_json::from_slice::<Value>(&response.body) else {
-      REFRESH_AT.set(now() + RETRY_DELAY);
+   let Ok(body) = serde_json::from_slice::<ApiResponse>(&response.body) else {
+      STATE.with_borrow_mut(|state| state.refresh_at = now() + RETRY_DELAY);
       return;
    };
-   let Some(users) = body.get("users").filter(|users| is_record(users)) else {
-      REFRESH_AT.set(now() + RETRY_DELAY);
-      return;
-   };
-   if users.as_object().is_none_or(|map| map.is_empty()) {
-      REFRESH_AT.set(now() + RETRY_DELAY);
+   if body.users.is_empty() {
+      STATE.with_borrow_mut(|state| state.refresh_at = now() + RETRY_DELAY);
       return;
    }
-   USERS.set(users.clone());
-   REFRESH_AT.set(now() + TTL);
-   let _ = storage::set(
-      CACHE_KEY,
-      &json!({ "at": now(), "users": users }).to_string(),
-   );
+   let cache = Cache {
+      at:    now(),
+      users: body.users,
+   };
+   match serde_json::to_string(&cache) {
+      Ok(saved) => {
+         if let Err(err) = storage::set(CACHE_KEY, &saved) {
+            write(
+               Level::Warn,
+               &format!("saving the badge cache: {}", err.name()),
+            );
+         }
+      },
+      Err(err) => write(Level::Warn, &format!("saving the badge cache: {err}")),
+   }
+   STATE.with_borrow_mut(|state| {
+      state.users = cache.users;
+      state.refresh_at = now() + TTL;
+   });
 }
 
 fn badges_for(user_id: &str) -> Vec<Badge> {
    let badge_vault = matches!(settings::get("badgeVault"), SettingValue::Switch(true));
-   let users = USERS.with_borrow(|users| users.clone());
-   let Some(entries) = users.get(user_id) else {
-      return vec![];
-   };
-   parse_badges(entries, badge_vault)
+   STATE.with_borrow(|state| {
+      let Some(entries) = state.users.get(user_id) else {
+         return vec![];
+      };
+      parse_badges(entries, badge_vault)
+   })
 }
 
-fn user_id_from_path(path: &str) -> Option<String> {
-   let rest = path.strip_prefix("/users/")?;
-   let (id, tail) = rest.split_once('/')?;
-   if !(tail == "profile" || tail == "badges")
-      && !tail.starts_with("profile?")
-      && !tail.starts_with("badges?")
-      && !tail.starts_with("profile#")
-      && !tail.starts_with("badges#")
-   {
-      return None;
+enum UserRoute {
+   Profile { id: String },
+   Badges { id: String },
+}
+
+impl UserRoute {
+   fn parse(path: &str) -> Option<Self> {
+      let rest = path.strip_prefix("/users/")?;
+      let (id, tail) = rest.split_once('/')?;
+      let kind =
+         if tail == "profile" || tail.starts_with("profile?") || tail.starts_with("profile#") {
+            0
+         } else if tail == "badges" || tail.starts_with("badges?") || tail.starts_with("badges#") {
+            1
+         } else {
+            return None;
+         };
+      if id == "@me" {
+         if kind == 1 {
+            return None;
+         }
+         let id = current_user()?.to_string();
+         return Some(Self::Profile { id });
+      }
+      if !id.chars().all(|ch| ch.is_ascii_digit()) {
+         return None;
+      }
+      Some(if kind == 0 {
+         Self::Profile { id: id.to_owned() }
+      } else {
+         Self::Badges { id: id.to_owned() }
+      })
    }
-   if id == "@me" {
-      return current_user().map(|id| id.to_string());
-   }
-   if id.chars().all(|ch| ch.is_ascii_digit()) {
-      return Some(id.to_owned());
-   }
-   None
 }
 
 fn show_custom() -> bool {
@@ -366,7 +417,7 @@ impl Plugin for GlobalBadges {
          },
       ]);
       read_cache();
-      if now() >= REFRESH_AT.get() {
+      if now() >= STATE.with_borrow(|state| state.refresh_at) {
          refresh_users().await;
       }
       let profile = intercept_responses(0, &Route {
@@ -381,7 +432,7 @@ impl Plugin for GlobalBadges {
          suffix:   Some("/badges".to_owned()),
          contains: None,
       });
-      HOOKS.set(Some((profile, badges)));
+      STATE.with_borrow_mut(|state| state.hooks = Some((profile, badges)));
       Ok(())
    }
 
@@ -391,111 +442,104 @@ impl Plugin for GlobalBadges {
       response: Response,
    ) -> Option<Response> {
       let path = request.path.as_str();
-      if path.ends_with("/profile") || path.contains("/profile?") || path.contains("/profile#") {
-         if response.status < 200 || response.status >= 300 {
-            return None;
-         }
-         let Some(user_id) = user_id_from_path(path) else {
-            return None;
-         };
-         let Ok(mut data) = serde_json::from_str::<Value>(&response.body) else {
-            return None;
-         };
-         if !is_record(&data) {
-            return None;
-         }
-         let extra = badges_for(&user_id);
-         if extra.is_empty() {
-            return None;
-         }
-         let existing = data
-            .get("badges")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-         let injected = extra
-            .iter()
-            .map(|badge| {
-               json!({
-                  "id": badge_id(&badge.uri).to_string(),
-                  "description": display_name(badge),
-                  "icon": format!("phx_u_{}", to_hex(&badge.uri)),
-                  "simple_icon_url": badge.uri,
-               })
-            })
-            .collect::<Vec<_>>();
-         let mut badges = injected;
-         badges.extend(existing);
-         data["badges"] = Value::Array(badges);
-         return Some(Response {
-            status: response.status,
-            body:   serde_json::to_string(&data).unwrap_or_default(),
-         });
-      }
-      if path.ends_with("/badges") || path.contains("/badges?") || path.contains("/badges#") {
-         if path.starts_with("/users/@me/") {
-            return None;
-         }
-         let no_badges = response.status == 404;
-         if !no_badges && (response.status < 200 || response.status >= 300) {
-            return None;
-         }
-         let Some(user_id) = user_id_from_path(path) else {
-            return None;
-         };
-         let extra = badges_for(&user_id);
-         if extra.is_empty() {
-            return None;
-         }
-         let mut data = if no_badges {
-            json!({})
-         } else {
-            let Ok(data) = serde_json::from_str::<Value>(&response.body) else {
-               return None;
-            };
-            if !is_record(&data) {
+      let route = UserRoute::parse(path)?;
+      match route {
+         UserRoute::Profile { id } => {
+            if response.status < 200 || response.status >= 300 {
                return None;
             }
-            data
-         };
-         let existing = data
-            .get("badges")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-         let show_custom = show_custom();
-         let injected = extra
-            .iter()
-            .map(|badge| {
-               let mut entry = json!({
-                  "badge_id": badge_id(&badge.uri),
-                  "name": display_name(badge),
-                  "description": if show_custom { format!("Badge from {}.", badge.source) } else { String::new() },
-                  "rarity": 5,
-                  "simple_icon_url": badge_url(&badge.uri, false),
-                  "simple_icon_raster_url": badge_url(&badge.uri, false),
-                  "complex_icon_static_url": badge_url(&badge.uri, false),
-                  "is_earnable": true,
-                  "owned": true,
-                  "hidden": false,
-               });
-               if show_custom {
-                  entry["info_label"] = Value::String(badge.source.clone());
-               }
-               if animated_uri(&badge.uri) {
-                  entry["complex_icon_animated_url"] = Value::String(badge_url(&badge.uri, true));
-               }
-               entry
+            let Ok(mut data) = serde_json::from_str::<Value>(&response.body) else {
+               return None;
+            };
+            if !data.is_object() {
+               return None;
+            }
+            let extra = badges_for(&id);
+            if extra.is_empty() {
+               return None;
+            }
+            let existing = data
+               .get("badges")
+               .and_then(Value::as_array)
+               .cloned()
+               .unwrap_or_default();
+            let injected = extra
+               .iter()
+               .map(|badge| {
+                  json!({
+                     "id": badge.id().to_string(),
+                     "description": badge.display_name(),
+                     "icon": format!("phx_u_{}", to_hex(&badge.uri)),
+                     "simple_icon_url": badge.uri,
+                  })
+               })
+               .collect::<Vec<_>>();
+            let mut badges = injected;
+            badges.extend(existing);
+            data["badges"] = Value::Array(badges);
+            Some(Response {
+               status: response.status,
+               body:   data.to_string(),
             })
-            .collect::<Vec<_>>();
-         let mut badges = injected;
-         badges.extend(existing);
-         data["badges"] = Value::Array(badges);
-         return Some(Response {
-            status: if no_badges { 200 } else { response.status },
-            body:   serde_json::to_string(&data).unwrap_or_default(),
-         });
+         },
+         UserRoute::Badges { id } => {
+            let no_badges = response.status == 404;
+            if !no_badges && (response.status < 200 || response.status >= 300) {
+               return None;
+            }
+            let extra = badges_for(&id);
+            if extra.is_empty() {
+               return None;
+            }
+            let mut data = if no_badges {
+               json!({})
+            } else {
+               let Ok(data) = serde_json::from_str::<Value>(&response.body) else {
+                  return None;
+               };
+               if !data.is_object() {
+                  return None;
+               }
+               data
+            };
+            let existing = data
+               .get("badges")
+               .and_then(Value::as_array)
+               .cloned()
+               .unwrap_or_default();
+            let show_custom = show_custom();
+            let injected = extra
+               .iter()
+               .map(|badge| {
+                  let mut entry = json!({
+                     "badge_id": badge.id(),
+                     "name": badge.display_name(),
+                     "description": if show_custom { format!("Badge from {}.", badge.source) } else { String::new() },
+                     "rarity": 5,
+                     "simple_icon_url": badge.url(false),
+                     "simple_icon_raster_url": badge.url(false),
+                     "complex_icon_static_url": badge.url(false),
+                     "is_earnable": true,
+                     "owned": true,
+                     "hidden": false,
+                  });
+                  if show_custom {
+                     entry["info_label"] = Value::String(badge.source.clone());
+                  }
+                  if badge.animated() {
+                     entry["complex_icon_animated_url"] = Value::String(badge.url(true));
+                  }
+                  entry
+               })
+               .collect::<Vec<_>>();
+            let mut badges = injected;
+            badges.extend(existing);
+            data["badges"] = Value::Array(badges);
+            Some(Response {
+               status: if no_badges { 200 } else { response.status },
+               body:   data.to_string(),
+            })
+         },
       }
-      None
    }
 }

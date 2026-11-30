@@ -1,6 +1,7 @@
 use std::{
    cell::RefCell,
    collections::HashSet,
+   fmt,
 };
 
 use exports::sunbird::plugin::rewrite_handler;
@@ -42,71 +43,97 @@ sunbird_sdk::plugin! {
    description: "Blurs images, videos, and GIFs in NSFW channels until clicked",
    version: "0.3.0",
    author: "toxin.zero",
+   tags: Hook,
+}
+
+#[derive(Clone, Copy, sunbird_sdk::Tag)]
+enum Hook {
+   MessageCreate,
+   MessageUpdate,
+   Ready,
+   GuildCreate,
+   ChannelCreate,
+   ChannelUpdate,
+   ChannelMessagesGet,
+   ChannelMessagesPost,
+   ChannelPinsGet,
+   ChannelMessagesSearchGet,
+   GuildMessagesSearchGet,
+   MessagePatch,
 }
 
 const IS_SPOILER: u64 = 1 << 3;
 
 thread_local! {
-   static NSFW: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-   static SELF: RefCell<Option<u64>> = const { RefCell::new(None) };
+   static STATE: RefCell<State> = RefCell::new(State::new());
    static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static RESPONSES: RefCell<Vec<Interceptor>> = const { RefCell::new(Vec::new()) };
 }
 
-fn id(value: &serde_json::Value) -> Option<String> {
-   let text = match value {
-      serde_json::Value::String(text) => text.clone(),
-      serde_json::Value::Number(number) => number.to_string(),
-      _ => return None,
-   };
-   let text = text.split(':').next_back().unwrap_or("").to_owned();
-   if text.is_empty() || !text.chars().all(|c| c.is_ascii_digit()) {
-      return None;
+#[derive(Clone, PartialEq, Eq)]
+struct Snowflake(String);
+
+impl Snowflake {
+   fn parse(value: &serde_json::Value) -> Option<Snowflake> {
+      let text = match value {
+         serde_json::Value::String(text) => text.clone(),
+         serde_json::Value::Number(number) => number.to_string(),
+         _ => return None,
+      };
+      let text = text.split(':').next_back().unwrap_or("").to_owned();
+      if text.is_empty() || !text.chars().all(|c| c.is_ascii_digit()) {
+         return None;
+      }
+      let trimmed = text.trim_start_matches('0');
+      Some(Snowflake(if trimmed.is_empty() {
+         "0".to_owned()
+      } else {
+         trimmed.to_owned()
+      }))
    }
-   let trimmed = text.trim_start_matches('0');
-   Some(if trimmed.is_empty() {
-      "0".to_owned()
-   } else {
-      trimmed.to_owned()
-   })
+}
+
+impl fmt::Display for Snowflake {
+   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+      f.write_str(&self.0)
+   }
+}
+
+struct State {
+   nsfw:    HashSet<String>,
+   self_id: Option<u64>,
+}
+
+impl State {
+   fn new() -> State {
+      State {
+         nsfw:    HashSet::new(),
+         self_id: None,
+      }
+   }
+
+   fn record(&mut self, channel: &serde_json::Value) {
+      let Some(key) = channel.get("id").and_then(Snowflake::parse) else {
+         return;
+      };
+      match channel.get("nsfw") {
+         Some(serde_json::Value::Bool(true)) => {
+            self.nsfw.insert(key.0);
+         },
+         Some(serde_json::Value::Bool(false)) => {
+            self.nsfw.remove(&key.0);
+         },
+         _ => {},
+      }
+   }
+
+   fn contains(&self, key: &Snowflake) -> bool {
+      self.nsfw.contains(&key.0)
+   }
 }
 
 fn str_of(value: &serde_json::Value) -> &str {
    value.as_str().unwrap_or("")
-}
-
-fn urls(media: &serde_json::Value) -> Vec<String> {
-   let mut out = Vec::new();
-   if let Some(url) = media.get("url").and_then(|v| v.as_str()) {
-      if !url.is_empty() {
-         out.push(url.to_owned());
-      }
-   }
-   if let Some(url) = media.get("proxy_url").and_then(|v| v.as_str()) {
-      if !url.is_empty() {
-         out.push(url.to_owned());
-      }
-   }
-   if let Some(filename) = media.get("filename").and_then(|v| v.as_str()) {
-      if !filename.is_empty() {
-         out.push(filename.to_owned());
-      }
-   }
-   for key in ["image", "video", "thumbnail"] {
-      if let Some(nested) = media.get(key).filter(|v| v.is_object()) {
-         if let Some(url) = nested.get("url").and_then(|v| v.as_str()) {
-            if !url.is_empty() {
-               out.push(url.to_owned());
-            }
-         }
-         if let Some(url) = nested.get("proxy_url").and_then(|v| v.as_str()) {
-            if !url.is_empty() {
-               out.push(url.to_owned());
-            }
-         }
-      }
-   }
-   out
 }
 
 fn ext_after_dot(url: &str, exts: &[&str]) -> bool {
@@ -119,68 +146,91 @@ fn ext_after_dot(url: &str, exts: &[&str]) -> bool {
       if rest == *ext {
          return true;
       }
-      if rest.starts_with(ext) {
-         let after = &rest[ext.len()..];
-         if after.is_empty() || after.starts_with('?') || after.starts_with('#') {
-            return true;
-         }
+      if let Some(after) = rest.strip_prefix(ext)
+         && (after.is_empty() || after.starts_with('?') || after.starts_with('#'))
+      {
+         return true;
       }
    }
    false
 }
 
-fn is_gif(media: &serde_json::Value) -> bool {
-   if str_of(
-      media
-         .get("content_type")
-         .unwrap_or(&serde_json::Value::Null),
-   )
-   .to_ascii_lowercase()
-      == "image/gif"
-   {
-      return true;
+struct Media<'a>(&'a serde_json::Value);
+
+impl Media<'_> {
+   fn urls(&self) -> Vec<String> {
+      let mut out = Vec::new();
+      if let Some(url) = self.0.get("url").and_then(|v| v.as_str())
+         && !url.is_empty()
+      {
+         out.push(url.to_owned());
+      }
+      if let Some(url) = self.0.get("proxy_url").and_then(|v| v.as_str())
+         && !url.is_empty()
+      {
+         out.push(url.to_owned());
+      }
+      if let Some(filename) = self.0.get("filename").and_then(|v| v.as_str())
+         && !filename.is_empty()
+      {
+         out.push(filename.to_owned());
+      }
+      for key in ["image", "video", "thumbnail"] {
+         if let Some(nested) = self.0.get(key).filter(|v| v.is_object()) {
+            if let Some(url) = nested.get("url").and_then(|v| v.as_str())
+               && !url.is_empty()
+            {
+               out.push(url.to_owned());
+            }
+            if let Some(url) = nested.get("proxy_url").and_then(|v| v.as_str())
+               && !url.is_empty()
+            {
+               out.push(url.to_owned());
+            }
+         }
+      }
+      out
    }
-   let media_type =
-      str_of(media.get("type").unwrap_or(&serde_json::Value::Null)).to_ascii_lowercase();
-   if media_type == "gif" || media_type == "gifv" {
-      return true;
+
+   fn is_gif(&self) -> bool {
+      if str_of(
+         self
+            .0
+            .get("content_type")
+            .unwrap_or(&serde_json::Value::Null),
+      )
+      .eq_ignore_ascii_case("image/gif")
+      {
+         return true;
+      }
+      let media_type =
+         str_of(self.0.get("type").unwrap_or(&serde_json::Value::Null)).to_ascii_lowercase();
+      if media_type == "gif" || media_type == "gifv" {
+         return true;
+      }
+      self.urls().iter().any(|url| {
+         let lower = url.to_ascii_lowercase();
+         ext_after_dot(url, &["gif", "gifv"])
+            || lower.contains("tenor.com/")
+            || lower.contains("giphy.com/")
+            || lower.contains("klipy.com/")
+      })
    }
-   urls(media).iter().any(|url| {
-      let lower = url.to_ascii_lowercase();
-      ext_after_dot(url, &["gif", "gifv"])
-         || lower.contains("tenor.com/")
-         || lower.contains("giphy.com/")
-         || lower.contains("klipy.com/")
-   })
+
+   fn is_kind(&self, kind: &str) -> bool {
+      str_of(
+         self
+            .0
+            .get("content_type")
+            .unwrap_or(&serde_json::Value::Null),
+      )
+      .to_ascii_lowercase()
+      .starts_with(&format!("{kind}/"))
+   }
 }
 
-fn is_kind(kind: &str, attachment: &serde_json::Value) -> bool {
-   str_of(
-      attachment
-         .get("content_type")
-         .unwrap_or(&serde_json::Value::Null),
-   )
-   .to_ascii_lowercase()
-   .starts_with(&format!("{kind}/"))
-}
-
-fn record(channel: &serde_json::Value) {
-   let Some(key) = channel.get("id").and_then(id) else {
-      return;
-   };
-   match channel.get("nsfw") {
-      Some(serde_json::Value::Bool(true)) => {
-         NSFW.with_borrow_mut(|nsfw| {
-            nsfw.insert(key);
-         });
-      },
-      Some(serde_json::Value::Bool(false)) => {
-         NSFW.with_borrow_mut(|nsfw| {
-            nsfw.remove(&key);
-         });
-      },
-      _ => {},
-   }
+fn setting_on(key: &str) -> bool {
+   matches!(settings::get(key), Value::Switch(true))
 }
 
 fn spoiler_attachment(attachment: &mut serde_json::Value) -> bool {
@@ -217,21 +267,15 @@ fn spoiler_link(message: &mut serde_json::Value, url: &str) -> bool {
    false
 }
 
-fn setting_on(key: &str) -> bool {
-   matches!(settings::get(key), Value::Switch(true))
-}
-
 fn conceal(message: &mut serde_json::Value) -> bool {
    if setting_on("ignoreOwnMessages") {
-      let self_id = SELF.with_borrow(|self_id| *self_id);
-      if let Some(self_id) = self_id {
-         if let Some(author) = message.get("author").filter(|a| a.is_object()) {
-            if let Some(author_id) = author.get("id").and_then(id) {
-               if author_id == self_id.to_string() {
-                  return false;
-               }
-            }
-         }
+      let self_id = STATE.with_borrow(|state| state.self_id);
+      if let Some(self_id) = self_id
+         && let Some(author) = message.get("author").filter(|a| a.is_object())
+         && let Some(author_id) = author.get("id").and_then(Snowflake::parse)
+         && author_id.0 == self_id.to_string()
+      {
+         return false;
       }
    }
    let mut changed = false;
@@ -243,11 +287,12 @@ fn conceal(message: &mut serde_json::Value) -> bool {
          if !attachment.is_object() {
             continue;
          }
-         let hide = if is_gif(attachment) {
+         let media = Media(attachment);
+         let hide = if media.is_gif() {
             setting_on("blurGifs")
          } else {
-            (setting_on("blurImages") && is_kind("image", attachment))
-               || (setting_on("blurVideos") && is_kind("video", attachment))
+            (setting_on("blurImages") && media.is_kind("image"))
+               || (setting_on("blurVideos") && media.is_kind("video"))
          };
          if hide && spoiler_attachment(attachment) {
             changed = true;
@@ -260,18 +305,19 @@ fn conceal(message: &mut serde_json::Value) -> bool {
          if !embed.is_object() {
             continue;
          }
+         let media = Media(embed);
          let video = embed
             .get("video")
             .filter(|v| v.is_object())
-            .is_some_and(|v| !urls(v).is_empty());
+            .is_some_and(|v| !Media(v).urls().is_empty());
          let image = ["image", "thumbnail"].iter().any(|key| {
             embed
                .get(*key)
                .filter(|v| v.is_object())
-               .is_some_and(|v| !urls(v).is_empty())
+               .is_some_and(|v| !Media(v).urls().is_empty())
          });
          let embed_url = str_of(embed.get("url").unwrap_or(&serde_json::Value::Null)).to_owned();
-         let hide = if is_gif(embed) {
+         let hide = if media.is_gif() {
             setting_on("blurGifs")
          } else {
             (setting_on("blurVideos")
@@ -295,10 +341,10 @@ fn conceal(message: &mut serde_json::Value) -> bool {
       .and_then(|s| s.as_array_mut())
    {
       for snapshot in snapshots {
-         if let Some(inner) = snapshot.get_mut("message").filter(|m| m.is_object()) {
-            if conceal(inner) {
-               changed = true;
-            }
+         if let Some(inner) = snapshot.get_mut("message").filter(|m| m.is_object())
+            && conceal(inner)
+         {
+            changed = true;
          }
       }
    }
@@ -309,10 +355,10 @@ fn apply(message: &mut serde_json::Value) -> bool {
    if !message.is_object() {
       return false;
    }
-   let Some(channel) = message.get("channel_id").and_then(id) else {
+   let Some(channel) = message.get("channel_id").and_then(Snowflake::parse) else {
       return false;
    };
-   if !NSFW.with_borrow(|nsfw| nsfw.contains(&channel)) {
+   if !STATE.with_borrow(|state| state.contains(&channel)) {
       return false;
    }
    let replied = message
@@ -359,90 +405,56 @@ impl Plugin for BlurNsfw {
          },
       ]);
 
-      SELF.set(current_user());
+      STATE.with_borrow_mut(|state| {
+         state.self_id = current_user();
+      });
 
-      let mut hooks = Vec::new();
-      hooks.push(
-         intercept(0, Event::MessageCreate, Filter {
-            channel: None,
-            guild:   None,
-            author:  None,
-         })
-         .map_err(|err| format!("{err:?}"))?,
-      );
-      hooks.push(
-         intercept(1, Event::MessageUpdate, Filter {
-            channel: None,
-            guild:   None,
-            author:  None,
-         })
-         .map_err(|err| format!("{err:?}"))?,
-      );
-      hooks.push(
-         subscribe(2, Event::Ready, Filter {
-            channel: None,
-            guild:   None,
-            author:  None,
-         })
-         .map_err(|err| format!("{err:?}"))?,
-      );
-      hooks.push(
-         subscribe(3, Event::GuildCreate, Filter {
-            channel: None,
-            guild:   None,
-            author:  None,
-         })
-         .map_err(|err| format!("{err:?}"))?,
-      );
-      hooks.push(
-         subscribe_raw(4, "channelCreate", Filter {
-            channel: None,
-            guild:   None,
-            author:  None,
-         })
-         .map_err(|err| format!("{err:?}"))?,
-      );
-      hooks.push(
-         subscribe_raw(5, "channelUpdate", Filter {
-            channel: None,
-            guild:   None,
-            author:  None,
-         })
-         .map_err(|err| format!("{err:?}"))?,
-      );
+      let all = Filter {
+         channel: None,
+         guild:   None,
+         author:  None,
+      };
+      let hooks = vec![
+         intercept(Hook::MessageCreate.into(), Event::MessageCreate, all)?,
+         intercept(Hook::MessageUpdate.into(), Event::MessageUpdate, all)?,
+         subscribe(Hook::Ready.into(), Event::Ready, all)?,
+         subscribe(Hook::GuildCreate.into(), Event::GuildCreate, all)?,
+         subscribe_raw(Hook::ChannelCreate.into(), "channelCreate", all)?,
+         subscribe_raw(Hook::ChannelUpdate.into(), "channelUpdate", all)?,
+      ];
       HOOKS.set(hooks);
 
-      let r10 = intercept_responses(10, &Route {
+      let r10 = intercept_responses(Hook::ChannelMessagesGet.into(), &Route {
          method:   Some(Method::Get),
          prefix:   Some("/channels/".to_owned()),
          suffix:   Some("/messages".to_owned()),
          contains: None,
       });
-      let r11 = intercept_responses(11, &Route {
+      let r11 = intercept_responses(Hook::ChannelMessagesPost.into(), &Route {
          method:   Some(Method::Post),
          prefix:   Some("/channels/".to_owned()),
          suffix:   Some("/messages".to_owned()),
          contains: None,
       });
-      let r12 = intercept_responses(12, &Route {
+      let r12 = intercept_responses(Hook::ChannelPinsGet.into(), &Route {
          method:   Some(Method::Get),
          prefix:   Some("/channels/".to_owned()),
          suffix:   Some("/pins".to_owned()),
          contains: None,
       });
-      let r13 = intercept_responses(13, &Route {
+      let r13 = intercept_responses(Hook::ChannelMessagesSearchGet.into(), &Route {
          method:   Some(Method::Get),
          prefix:   Some("/channels/".to_owned()),
          suffix:   Some("/messages/search".to_owned()),
          contains: None,
       });
-      let r14 = intercept_responses(14, &Route {
+      let r14 = intercept_responses(Hook::GuildMessagesSearchGet.into(), &Route {
          method:   Some(Method::Get),
          prefix:   Some("/guilds/".to_owned()),
          suffix:   Some("/messages/search".to_owned()),
          contains: None,
       });
-      let r15 = intercept_responses(15, &Route {
+      let r15 = intercept_responses(Hook::MessagePatch.into(), &Route {
          method:   Some(Method::Patch),
          prefix:   Some("/channels/".to_owned()),
          suffix:   None,
@@ -462,9 +474,9 @@ impl Plugin for BlurNsfw {
          Ok(rows) => {
             if let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(&rows) {
                for row in rows {
-                  if let Some(key) = row.get("k").and_then(id) {
-                     NSFW.with_borrow_mut(|nsfw| {
-                        nsfw.insert(key);
+                  if let Some(key) = row.get("k").and_then(Snowflake::parse) {
+                     STATE.with_borrow_mut(|state| {
+                        state.nsfw.insert(key.0);
                      });
                   }
                }
@@ -475,7 +487,7 @@ impl Plugin for BlurNsfw {
       Ok(())
    }
 
-   fn rewrite(_tag: u32, payload: &Payload) -> rewrite_handler::Verdict {
+   fn rewrite(_tag: Hook, payload: &Payload) -> rewrite_handler::Verdict {
       let Ok(mut message) = serde_json::from_str::<serde_json::Value>(&payload.raw_json()) else {
          return rewrite_handler::Verdict::Keep;
       };
@@ -485,41 +497,43 @@ impl Plugin for BlurNsfw {
       rewrite_handler::Verdict::Keep
    }
 
-   async fn gateway_event(tag: u32, payload: &Payload) {
+   async fn gateway_event(tag: Hook, payload: &Payload) {
       let Ok(json) = serde_json::from_str::<serde_json::Value>(&payload.raw_json()) else {
          return;
       };
       match tag {
-         2 => {
+         Hook::Ready => {
             if let Some(guilds) = json.get("guilds").and_then(|g| g.as_array()) {
                for guild in guilds {
                   if let Some(channels) = guild.get("channels").and_then(|c| c.as_array()) {
                      for channel in channels {
-                        record(channel);
+                        STATE.with_borrow_mut(|state| state.record(channel));
                      }
                   }
                }
             }
             if let Some(private) = json.get("private_channels").and_then(|c| c.as_array()) {
                for channel in private {
-                  record(channel);
+                  STATE.with_borrow_mut(|state| state.record(channel));
                }
             }
          },
-         3 => {
+         Hook::GuildCreate => {
             if let Some(channels) = json.get("channels").and_then(|c| c.as_array()) {
                for channel in channels {
-                  record(channel);
+                  STATE.with_borrow_mut(|state| state.record(channel));
                }
             }
          },
-         4 | 5 => record(&json),
+         Hook::ChannelCreate | Hook::ChannelUpdate => {
+            STATE.with_borrow_mut(|state| state.record(&json));
+         },
          _ => {},
       }
    }
 
    async fn discord_rewrite_response(
-      _tag: u32,
+      _tag: Hook,
       _request: Request,
       response: Response,
    ) -> Option<Response> {

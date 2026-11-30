@@ -44,38 +44,57 @@ fn clean_host(value: &str) -> String {
    rest[..cut].to_owned()
 }
 
-fn strip_prefixes(host: &str, prefixes: &[&str]) -> Option<(String, String)> {
-   let lower = host.to_ascii_lowercase();
-   for prefix in prefixes {
-      if let Some(rest) = lower.strip_prefix(prefix) {
-         return Some((rest.to_owned(), (*prefix).to_owned()));
-      }
+struct Host<'a>(&'a str);
+
+impl Host<'_> {
+   fn lower(&self) -> String {
+      self.0.to_ascii_lowercase()
    }
-   None
-}
 
-fn twitter_host(host: &str) -> bool {
-   let lower = host.to_ascii_lowercase();
-   let bare = lower
-      .strip_prefix("www.")
-      .or_else(|| lower.strip_prefix("mobile."))
-      .unwrap_or(&lower);
-   matches!(bare, "twitter.com" | "x.com")
-}
+   fn bare(&self) -> String {
+      let lower = self.lower();
+      lower
+         .strip_prefix("www.")
+         .or_else(|| lower.strip_prefix("m."))
+         .or_else(|| lower.strip_prefix("mobile."))
+         .unwrap_or(&lower)
+         .to_owned()
+   }
 
-fn instagram_host(host: &str) -> bool {
-   let lower = host.to_ascii_lowercase();
-   let bare = lower
-      .strip_prefix("www.")
-      .or_else(|| lower.strip_prefix("m."))
-      .unwrap_or(&lower);
-   bare == "instagram.com"
-}
+   fn strip_prefixes(&self, prefixes: &[&str]) -> Option<(String, String)> {
+      let lower = self.lower();
+      for prefix in prefixes {
+         if let Some(rest) = lower.strip_prefix(prefix) {
+            return Some((rest.to_owned(), (*prefix).to_owned()));
+         }
+      }
+      None
+   }
 
-fn tiktok_host(host: &str) -> Option<String> {
-   strip_prefixes(host, &["www.", "m.", "vm.", "vt."])
-      .filter(|(rest, _)| rest == "tiktok.com")
-      .map(|(_, prefix)| prefix)
+   fn twitter(&self) -> bool {
+      let lower = self.lower();
+      let bare = lower
+         .strip_prefix("www.")
+         .or_else(|| lower.strip_prefix("mobile."))
+         .unwrap_or(&lower);
+      matches!(bare, "twitter.com" | "x.com")
+   }
+
+   fn instagram(&self) -> bool {
+      let lower = self.lower();
+      let bare = lower
+         .strip_prefix("www.")
+         .or_else(|| lower.strip_prefix("m."))
+         .unwrap_or(&lower);
+      bare == "instagram.com"
+   }
+
+   fn tiktok_prefix(&self) -> Option<String> {
+      self
+         .strip_prefixes(&["www.", "m.", "vm.", "vt."])
+         .filter(|(rest, _)| rest == "tiktok.com")
+         .map(|(_, prefix)| prefix)
+   }
 }
 
 fn pick_domain(custom: &str, preset: &str, fallback: &str) -> String {
@@ -90,91 +109,81 @@ fn pick_domain(custom: &str, preset: &str, fallback: &str) -> String {
    }
 }
 
-fn parse_custom_rules() -> Vec<(String, String)> {
-   let raw = match settings::get("customRules") {
-      Value::Text(text) => text,
-      _ => String::new(),
-   };
-   let mut rules = Vec::new();
-   for part in raw.split(',') {
-      let Some((from, to)) = part.split_once('=') else {
-         continue;
-      };
-      let from = clean_host(from).to_ascii_lowercase();
-      let to = clean_host(to);
-      if !from.is_empty() && !to.is_empty() {
-         rules.push((from, to));
+struct Rules(Vec<(String, String)>);
+
+impl Rules {
+   fn parse(raw: &str) -> Self {
+      let mut rules = Vec::new();
+      for part in raw.split(',') {
+         let Some((from, to)) = part.split_once('=') else {
+            continue;
+         };
+         let from = clean_host(from).to_ascii_lowercase();
+         let to = clean_host(to);
+         if !from.is_empty() && !to.is_empty() {
+            rules.push((from, to));
+         }
       }
+      Self(rules)
    }
-   rules
+
+   fn rewrite(&self, host: &Host) -> Option<String> {
+      let lower = host.lower();
+      let bare = host.bare();
+      for (from, to) in &self.0 {
+         if lower == *from || bare == *from {
+            return Some(to.clone());
+         }
+      }
+      None
+   }
 }
 
-fn rewrite_host(host: &str, custom_rules: &[(String, String)]) -> Option<String> {
-   let twitter = match settings::get("twitter") {
-      Value::Switch(on) => on,
-      _ => true,
-   };
-   let instagram = match settings::get("instagram") {
-      Value::Switch(on) => on,
-      _ => true,
-   };
-   let tiktok = match settings::get("tiktok") {
-      Value::Switch(on) => on,
-      _ => true,
-   };
+fn settings_text(key: &str) -> String {
+   match settings::get(key) {
+      Value::Text(text) => text,
+      _ => String::new(),
+   }
+}
 
-   if twitter && twitter_host(host) {
-      let custom = match settings::get("customTwitterDomain") {
-         Value::Text(text) => text,
-         _ => String::new(),
-      };
-      let preset = match settings::get("twitterDomain") {
-         Value::Text(text) => text,
-         _ => TWITTER_FALLBACK.to_owned(),
-      };
+fn settings_text_or(key: &str, default: &str) -> String {
+   match settings::get(key) {
+      Value::Text(text) => text,
+      _ => default.to_owned(),
+   }
+}
+
+fn settings_switch(key: &str, default: bool) -> bool {
+   match settings::get(key) {
+      Value::Switch(on) => on,
+      _ => default,
+   }
+}
+
+fn rewrite_host(host: &Host, rules: &Rules) -> Option<String> {
+   if settings_switch("twitter", true) && host.twitter() {
+      let custom = settings_text("customTwitterDomain");
+      let preset = settings_text_or("twitterDomain", TWITTER_FALLBACK);
       return Some(pick_domain(&custom, &preset, TWITTER_FALLBACK));
    }
-   if instagram && instagram_host(host) {
-      let custom = match settings::get("customInstagramDomain") {
-         Value::Text(text) => text,
-         _ => String::new(),
-      };
-      let preset = match settings::get("instagramDomain") {
-         Value::Text(text) => text,
-         _ => INSTAGRAM_FALLBACK.to_owned(),
-      };
+   if settings_switch("instagram", true) && host.instagram() {
+      let custom = settings_text("customInstagramDomain");
+      let preset = settings_text_or("instagramDomain", INSTAGRAM_FALLBACK);
       return Some(pick_domain(&custom, &preset, INSTAGRAM_FALLBACK));
    }
-   if tiktok && tiktok_host(host).is_some() {
-      let custom = match settings::get("customTiktokDomain") {
-         Value::Text(text) => text,
-         _ => String::new(),
-      };
-      let preset = match settings::get("tiktokDomain") {
-         Value::Text(text) => text,
-         _ => TIKTOK_FALLBACK.to_owned(),
-      };
+   if settings_switch("tiktok", true)
+      && let Some(prefix) = host.tiktok_prefix()
+   {
+      let custom = settings_text("customTiktokDomain");
+      let preset = settings_text_or("tiktokDomain", TIKTOK_FALLBACK);
       let target = pick_domain(&custom, &preset, TIKTOK_FALLBACK);
-      let sub = tiktok_host(host).unwrap_or_default();
-      return Some(format!("{sub}{target}"));
+      return Some(format!("{prefix}{target}"));
    }
-
-   let lower = host.to_ascii_lowercase();
-   let bare = lower
-      .strip_prefix("www.")
-      .or_else(|| lower.strip_prefix("m."))
-      .or_else(|| lower.strip_prefix("mobile."))
-      .unwrap_or(&lower);
-   for (from, to) in custom_rules {
-      if lower == *from || bare == *from {
-         return Some(to.clone());
-      }
-   }
-   None
+   rules.rewrite(host)
 }
 
 fn fix_text(text: &str) -> Option<String> {
-   let custom_rules = parse_custom_rules();
+   let rules = Rules::parse(&settings_text("customRules"));
    let mut out = String::with_capacity(text.len());
    let mut rest = text;
    let mut changed = false;
@@ -205,7 +214,7 @@ fn fix_text(text: &str) -> Option<String> {
          .map(|offset| scheme_end + offset)
          .unwrap_or(url.len());
       let host = &url[scheme_end..host_end];
-      let next = rewrite_host(host, &custom_rules);
+      let next = rewrite_host(&Host(host), &rules);
       let new_url = match next {
          Some(next) => url.replacen(host, &next, 1),
          None => url.to_owned(),

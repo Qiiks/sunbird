@@ -37,7 +37,10 @@ impl Plugin for ViewIcons {
          Err(err) => {
             write(
                Level::Warn,
-               &format!("the avatar viewer is unavailable on this build of Phoenix: {err:?}"),
+               &format!(
+                  "the avatar viewer is unavailable on this build of Phoenix: {}",
+                  err.name()
+               ),
             )
          },
       }

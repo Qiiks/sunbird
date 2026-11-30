@@ -1,4 +1,7 @@
-use std::cell::RefCell;
+use std::{
+   cell::RefCell,
+   str::FromStr,
+};
 
 use exports::sunbird::plugin::messages_handler;
 use regex_lite::Regex;
@@ -59,139 +62,128 @@ fn regex_form(find: &str) -> Option<(&str, &str)> {
 #[derive(Clone)]
 struct Rule {
    replace: String,
-   regex:   Option<Regex>,
+   regex:   Regex,
    global:  bool,
-   error:   Option<String>,
 }
 
-fn compile(find: &str, replace: &str) -> Rule {
-   let (source, flags) = match regex_form(find) {
-      Some((source, flags)) => (source.to_owned(), flags.to_owned()),
-      None => (escape_literal(find), "g".to_owned()),
-   };
-   let mut inline = String::new();
-   let mut global = false;
-   for flag in flags.chars() {
-      match flag {
-         'g' => global = true,
-         'i' => inline.push_str("(?i)"),
-         'm' => inline.push_str("(?m)"),
-         's' => inline.push_str("(?s)"),
-         _ => {
-            return Rule {
-               replace: replace.to_owned(),
-               regex:   None,
-               global:  false,
-               error:   Some(format!("invalid flag '{flag}'")),
-            };
-         },
-      }
-   }
-   let pattern = format!("{inline}{source}");
-   match Regex::new(&pattern) {
-      Ok(regex) => {
-         Rule {
-            replace: replace.to_owned(),
-            regex: Some(regex),
-            global,
-            error: None,
-         }
-      },
-      Err(error) => {
-         Rule {
-            replace: replace.to_owned(),
-            regex:   None,
-            global:  false,
-            error:   Some(error.to_string()),
-         }
-      },
-   }
-}
+impl FromStr for Rule {
+   type Err = String;
 
-fn parse(text: &str) -> Vec<Rule> {
-   let mut rules = Vec::new();
-   for line in text.split('\n') {
-      if !line.trim().is_empty() {
-         let at = line.rfind("=>");
-         if let Some(at) = at {
-            rules.push(compile(line[..at].trim(), &line[at + 2..]));
+   fn from_str(line: &str) -> Result<Self, Self::Err> {
+      let at = line.rfind("=>").ok_or("missing '=>'")?;
+      let find = line[..at].trim();
+      let replace = &line[at + 2..];
+      let (source, flags) = match regex_form(find) {
+         Some((source, flags)) => (source.to_owned(), flags.to_owned()),
+         None => (escape_literal(find), "g".to_owned()),
+      };
+      let mut inline = String::new();
+      let mut global = false;
+      for flag in flags.chars() {
+         match flag {
+            'g' => global = true,
+            'i' => inline.push_str("(?i)"),
+            'm' => inline.push_str("(?m)"),
+            's' => inline.push_str("(?s)"),
+            _ => return Err(format!("invalid flag '{flag}'")),
          }
       }
+      let pattern = format!("{inline}{source}");
+      let regex = Regex::new(&pattern).map_err(|error| error.to_string())?;
+      Ok(Self {
+         replace: replace.to_owned(),
+         regex,
+         global,
+      })
    }
-   rules
 }
 
-fn apply_template(
-   template: &str,
-   text: &str,
-   start: usize,
-   end: usize,
-   groups: &[Option<(usize, usize)>],
-) -> String {
-   let mut out = String::with_capacity(template.len());
-   let mut rest = template;
-   while let Some(at) = rest.find('$') {
-      out.push_str(&rest[..at]);
-      rest = &rest[at + 1..];
-      if let Some(rest2) = rest.strip_prefix('&') {
-         out.push_str(&text[start..end]);
-         rest = rest2;
-      } else if let Some(rest2) = rest.strip_prefix('`') {
-         out.push_str(&text[..start]);
-         rest = rest2;
-      } else if let Some(rest2) = rest.strip_prefix('\'') {
-         out.push_str(&text[end..]);
-         rest = rest2;
-      } else if let Some(rest2) = rest.strip_prefix('$') {
-         out.push('$');
-         rest = rest2;
-      } else {
-         let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
-         if digits.is_empty() {
-            out.push('$');
-            out.push_str(rest);
-            return out;
-         }
-         let index: usize = digits.parse().unwrap_or(usize::MAX);
-         let Some(Some((gstart, gend))) = groups.get(index - 1) else {
-            out.push_str(&digits);
-            rest = &rest[digits.len()..];
+impl Rule {
+   fn apply(&self, text: &str) -> String {
+      let mut out = String::with_capacity(text.len());
+      let mut pos = 0;
+      for captures in self.regex.captures_iter(text) {
+         let Some(whole) = captures.get(0) else {
             continue;
          };
-         out.push_str(&text[*gstart..*gend]);
-         rest = &rest[digits.len()..];
+         let (start, end) = (whole.start(), whole.end());
+         let groups: Vec<Option<(usize, usize)>> = (1..=captures.len())
+            .map(|index| {
+               captures
+                  .get(index)
+                  .map(|group| (group.start(), group.end()))
+            })
+            .collect();
+         out.push_str(&text[pos..start]);
+         out.push_str(&self.apply_template(text, start, end, &groups));
+         pos = end;
+         if !self.global {
+            out.push_str(&text[pos..]);
+            return out;
+         }
       }
+      out.push_str(&text[pos..]);
+      out
    }
-   out.push_str(rest);
-   out
+
+   fn apply_template(
+      &self,
+      text: &str,
+      start: usize,
+      end: usize,
+      groups: &[Option<(usize, usize)>],
+   ) -> String {
+      let mut out = String::with_capacity(self.replace.len());
+      let mut rest = self.replace.as_str();
+      while let Some(at) = rest.find('$') {
+         out.push_str(&rest[..at]);
+         rest = &rest[at + 1..];
+         if let Some(rest2) = rest.strip_prefix('&') {
+            out.push_str(&text[start..end]);
+            rest = rest2;
+         } else if let Some(rest2) = rest.strip_prefix('`') {
+            out.push_str(&text[..start]);
+            rest = rest2;
+         } else if let Some(rest2) = rest.strip_prefix('\'') {
+            out.push_str(&text[end..]);
+            rest = rest2;
+         } else if let Some(rest2) = rest.strip_prefix('$') {
+            out.push('$');
+            rest = rest2;
+         } else {
+            let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+            if digits.is_empty() {
+               out.push('$');
+               out.push_str(rest);
+               return out;
+            }
+            let index: usize = digits.parse().unwrap_or(usize::MAX);
+            let Some(Some((gstart, gend))) = groups.get(index.saturating_sub(1)) else {
+               out.push_str(&digits);
+               rest = &rest[digits.len()..];
+               continue;
+            };
+            out.push_str(&text[*gstart..*gend]);
+            rest = &rest[digits.len()..];
+         }
+      }
+      out.push_str(rest);
+      out
+   }
 }
 
-fn apply(rule: &Rule, text: &str) -> Option<String> {
-   let regex = rule.regex.as_ref()?;
-   let mut out = String::with_capacity(text.len());
-   let mut pos = 0;
-   for captures in regex.captures_iter(text) {
-      let Some(whole) = captures.get(0) else {
+fn parse(text: &str) -> Vec<Result<Rule, String>> {
+   let mut rules = Vec::new();
+   for line in text.split('\n') {
+      if line.trim().is_empty() {
          continue;
-      };
-      let (start, end) = (whole.start(), whole.end());
-      let groups: Vec<Option<(usize, usize)>> = (1..=captures.len())
-         .map(|index| {
-            captures
-               .get(index)
-               .map(|group| (group.start(), group.end()))
-         })
-         .collect();
-      out.push_str(&text[pos..start]);
-      out.push_str(&apply_template(&rule.replace, text, start, end, &groups));
-      pos = end;
-      if !rule.global {
-         out.push_str(&text[pos..]);
-         return Some(out);
       }
+      if line.rfind("=>").is_none() {
+         continue;
+      }
+      rules.push(line.parse());
    }
-   out.push_str(&text[pos..]);
-   Some(out)
+   rules
 }
 
 struct Hooks {
@@ -200,7 +192,7 @@ struct Hooks {
 
 thread_local! {
    static HOOKS: RefCell<Option<Hooks>> = const { RefCell::new(None) };
-   static RULES: RefCell<Vec<Rule>> = const { RefCell::new(Vec::new()) };
+   static RULES: RefCell<Vec<Result<Rule, String>>> = const { RefCell::new(Vec::new()) };
 }
 
 struct TextReplace;
@@ -235,10 +227,8 @@ impl Plugin for TextReplace {
          return messages_handler::Verdict::Keep;
       }
       let mut out = text.clone();
-      for rule in rules.iter() {
-         if let Some(replaced) = apply(rule, &out) {
-            out = replaced;
-         }
+      for rule in rules.iter().flatten() {
+         out = rule.apply(&out);
       }
       if out == text {
          messages_handler::Verdict::Keep
@@ -254,10 +244,10 @@ impl Plugin for TextReplace {
             _ => return,
          };
          if let Err(err) = storage::set(KEY, &serde_json::to_string(&text).unwrap_or_default()) {
-            write(Level::Warn, &format!("saving {KEY}: {err:?}"));
+            write(Level::Warn, &format!("saving {KEY}: {}", err.name()));
          }
          let rules = parse(&text);
-         let broken = rules.iter().filter(|rule| rule.error.is_some()).count();
+         let broken = rules.iter().filter(|rule| rule.is_err()).count();
          RULES.set(rules);
          if broken > 0 {
             toast(&format!("{broken} rule(s) have an invalid regex"));

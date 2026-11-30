@@ -35,6 +35,13 @@ sunbird_sdk::plugin! {
    description: "Strips profile themes, effects, avatar decorations, and name styles",
    version: "0.3.0",
    author: "amaanq",
+   tags: Hook,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
+enum Hook {
+   Rewrite,
+   ReadSelf,
 }
 
 const THEMING: [&str; 5] = [
@@ -131,31 +138,31 @@ impl Plugin for NoProfileThemes {
       };
       let mut hooks = Vec::new();
       for name in EVENTS {
-         let hook = intercept_raw(0, name, all.clone()).map_err(|err| format!("{err:?}"))?;
+         let hook = intercept_raw(Hook::Rewrite.into(), name, all)?;
          hooks.push(hook);
       }
-      let read_self =
-         subscribe_raw(1, "READY_SUPPLEMENTAL", all).map_err(|err| format!("{err:?}"))?;
+      let read_self = subscribe_raw(Hook::ReadSelf.into(), "READY_SUPPLEMENTAL", all)?;
       hooks.push(read_self);
       HOOKS.set(hooks);
-      let mut interceptors = Vec::new();
-      interceptors.push(intercept_responses(2, &Route {
-         method:   Some(Method::Get),
-         prefix:   Some("/users/".to_owned()),
-         suffix:   Some("/profile".to_owned()),
-         contains: None,
-      }));
-      interceptors.push(intercept_responses(3, &Route {
-         method:   Some(Method::Get),
-         prefix:   Some("/channels/".to_owned()),
-         suffix:   Some("/messages".to_owned()),
-         contains: None,
-      }));
+      let interceptors = vec![
+         intercept_responses(Hook::Rewrite.into(), &Route {
+            method:   Some(Method::Get),
+            prefix:   Some("/users/".to_owned()),
+            suffix:   Some("/profile".to_owned()),
+            contains: None,
+         }),
+         intercept_responses(Hook::Rewrite.into(), &Route {
+            method:   Some(Method::Get),
+            prefix:   Some("/channels/".to_owned()),
+            suffix:   Some("/messages".to_owned()),
+            contains: None,
+         }),
+      ];
       INTERCEPTORS.set(interceptors);
       Ok(())
    }
 
-   fn rewrite(_tag: u32, payload: &Payload) -> rewrite_handler::Verdict {
+   fn rewrite(_tag: Hook, payload: &Payload) -> rewrite_handler::Verdict {
       let raw = payload.raw_json();
       let Ok(mut json) = serde_json::from_str::<Json>(&raw) else {
          return rewrite_handler::Verdict::Keep;
@@ -165,14 +172,14 @@ impl Plugin for NoProfileThemes {
       rewrite_handler::Verdict::Keep
    }
 
-   async fn gateway_event(tag: u32, _payload: &Payload) {
-      if tag == 1 {
+   async fn gateway_event(tag: Hook, _payload: &Payload) {
+      if tag == Hook::ReadSelf {
          SELF.set(current_user());
       }
    }
 
    async fn discord_rewrite_response(
-      _tag: u32,
+      _tag: Hook,
       _request: sunbird::plugin::discord::Request,
       response: Response,
    ) -> Option<Response> {

@@ -111,7 +111,7 @@ thread_local! {
 fn set(on: bool) {
    ON.set(on);
    if let Err(err) = storage::set(KEY, if on { "true" } else { "false" }) {
-      write(Level::Warn, &format!("saving {KEY}: {err:?}"));
+      write(Level::Warn, &format!("saving {KEY}: {}", err.name()));
    }
    BUTTON.with_borrow(|button| {
       if let Some(button) = button {
@@ -142,7 +142,7 @@ impl Plugin for SilentTyping {
          running_on(),
          Platform::Windows | Platform::Linux | Platform::Macos
       ) {
-         let node = Node::create(0, &look(on)).map_err(|err| format!("{err:?}"))?;
+         let node = Node::create(0, &look(on))?;
          match mount(Slot::ComposerActions, &node) {
             Ok(mounted) => {
                BUTTON.set(Some(Toggle {
@@ -150,7 +150,7 @@ impl Plugin for SilentTyping {
                   _mounted: mounted,
                }));
             },
-            Err(err) => write(Level::Info, &format!("no composer button: {err:?}")),
+            Err(err) => write(Level::Info, &format!("no composer button: {}", err.name())),
          }
       }
 

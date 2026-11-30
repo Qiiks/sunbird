@@ -40,6 +40,18 @@ sunbird_sdk::plugin! {
    description: "Hides messages from blocked (and optionally ignored) users completely",
    version: "1.1.0",
    author: "Nachtasyl",
+   tags: Hook,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
+enum Hook {
+   MessageCreate,
+   MessageUpdate,
+   RelationshipAdd,
+   RelationshipUpdate,
+   RelationshipRemove,
+   RelationshipsGet,
+   MessagesGet,
 }
 
 const REL_BLOCKED: u64 = 2;
@@ -48,163 +60,132 @@ const TOP_UP_PAGES: usize = 3;
 const TOP_UP_BUDGET_MS: u64 = 2500;
 
 thread_local! {
-   static BLOCKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-   static IGNORED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-   static RETRY: RefCell<bool> = const { RefCell::new(false) };
+   static STATE: RefCell<State> = RefCell::new(State::new());
    static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static INTERCEPTORS: RefCell<Vec<Interceptor>> = const { RefCell::new(Vec::new()) };
+}
+
+struct State {
+   blocked: Vec<String>,
+   ignored: Vec<String>,
+   retry:   bool,
+}
+
+impl State {
+   fn new() -> State {
+      State {
+         blocked: Vec::new(),
+         ignored: Vec::new(),
+         retry:   false,
+      }
+   }
+
+   fn should_hide(&self, user_id: Option<&str>) -> bool {
+      let Some(user_id) = user_id else {
+         return false;
+      };
+      self.blocked.iter().any(|id| id == user_id)
+         || (apply_to_ignored() && self.ignored.iter().any(|id| id == user_id))
+   }
+
+   fn apply_relationship(&mut self, rel: &Json) {
+      let Some(id) = relationship_id(rel) else {
+         return;
+      };
+      let blocked = rel.get("type").and_then(Json::as_u64) == Some(REL_BLOCKED);
+      self.blocked.retain(|existing| existing != &id);
+      if blocked {
+         self.blocked.push(id.clone());
+      }
+      let ignored = rel
+         .get("user_ignored")
+         .and_then(Json::as_bool)
+         .unwrap_or(false);
+      self.ignored.retain(|existing| existing != &id);
+      if ignored {
+         self.ignored.push(id);
+      }
+   }
+
+   fn remove_relationship(&mut self, rel: &Json) {
+      let Some(id) = relationship_id(rel) else {
+         return;
+      };
+      self.blocked.retain(|existing| existing != &id);
+      self.ignored.retain(|existing| existing != &id);
+   }
+
+   fn replace_from_list(&mut self, list: &[Json]) {
+      self.blocked.clear();
+      self.ignored.clear();
+      for rel in list {
+         self.apply_relationship(rel);
+      }
+      let _ = storage::set(
+         CACHE_KEY,
+         &json!({ "blocked": self.blocked, "ignored": self.ignored }).to_string(),
+      );
+   }
+
+   fn read_cache(&mut self) {
+      let Some(cached) = storage::get(CACHE_KEY) else {
+         return;
+      };
+      let Ok(cached) = serde_json::from_str::<Json>(&cached) else {
+         return;
+      };
+      if let Some(blocked) = cached.get("blocked").and_then(Json::as_array) {
+         for id in blocked {
+            if let Some(id) = id.as_str() {
+               self.blocked.push(id.to_owned());
+            }
+         }
+      }
+      if let Some(ignored) = cached.get("ignored").and_then(Json::as_array) {
+         for id in ignored {
+            if let Some(id) = id.as_str() {
+               self.ignored.push(id.to_owned());
+            }
+         }
+      }
+   }
 }
 
 fn apply_to_ignored() -> bool {
    matches!(settings::get("applyToIgnored"), Value::Switch(true))
 }
 
-fn should_hide(user_id: Option<&str>) -> bool {
-   let Some(user_id) = user_id else {
-      return false;
-   };
-   BLOCKED.with(|blocked| blocked.borrow().iter().any(|id| id == user_id))
-      || (apply_to_ignored()
-         && IGNORED.with(|ignored| ignored.borrow().iter().any(|id| id == user_id)))
+fn snowflake_str(value: &Json) -> Option<String> {
+   match value {
+      Json::String(id) => Some(id.clone()),
+      Json::Number(id) => Some(id.to_string()),
+      _ => None,
+   }
+}
+
+fn relationship_id(rel: &Json) -> Option<String> {
+   snowflake_str(rel.get("id")?).or_else(|| {
+      rel.get("user")
+         .and_then(|user| user.get("id"))
+         .and_then(snowflake_str)
+   })
 }
 
 fn author_id(message: &Json) -> Option<String> {
    message
       .get("author")
       .and_then(|author| author.get("id"))
-      .and_then(|id| {
-         match id {
-            Json::String(id) => Some(id.clone()),
-            Json::Number(id) => Some(id.to_string()),
-            _ => None,
-         }
+      .and_then(snowflake_str)
+}
+
+fn visible(list: &[Json]) -> Vec<Json> {
+   list
+      .iter()
+      .filter(|message| {
+         !STATE.with(|state| state.borrow().should_hide(author_id(message).as_deref()))
       })
-}
-
-fn apply_relationship(rel: &Json) {
-   let id = rel
-      .get("id")
-      .and_then(|id| {
-         match id {
-            Json::String(id) => Some(id.clone()),
-            Json::Number(id) => Some(id.to_string()),
-            _ => None,
-         }
-      })
-      .or_else(|| {
-         rel.get("user")
-            .and_then(|user| user.get("id"))
-            .and_then(|id| {
-               match id {
-                  Json::String(id) => Some(id.clone()),
-                  Json::Number(id) => Some(id.to_string()),
-                  _ => None,
-               }
-            })
-      });
-   let Some(id) = id else {
-      return;
-   };
-   let blocked = rel.get("type").and_then(Json::as_u64) == Some(REL_BLOCKED);
-   BLOCKED.with(|blocked_set| {
-      let mut blocked_set = blocked_set.borrow_mut();
-      blocked_set.retain(|existing| existing != &id);
-      if blocked {
-         blocked_set.push(id.clone());
-      }
-   });
-   let ignored = rel
-      .get("user_ignored")
-      .and_then(Json::as_bool)
-      .unwrap_or(false);
-   IGNORED.with(|ignored_set| {
-      let mut ignored_set = ignored_set.borrow_mut();
-      ignored_set.retain(|existing| existing != &id);
-      if ignored {
-         ignored_set.push(id);
-      }
-   });
-}
-
-fn remove_relationship(rel: &Json) {
-   let id = rel
-      .get("id")
-      .and_then(|id| {
-         match id {
-            Json::String(id) => Some(id.clone()),
-            Json::Number(id) => Some(id.to_string()),
-            _ => None,
-         }
-      })
-      .or_else(|| {
-         rel.get("user")
-            .and_then(|user| user.get("id"))
-            .and_then(|id| {
-               match id {
-                  Json::String(id) => Some(id.clone()),
-                  Json::Number(id) => Some(id.to_string()),
-                  _ => None,
-               }
-            })
-      });
-   let Some(id) = id else {
-      return;
-   };
-   BLOCKED.with(|blocked| blocked.borrow_mut().retain(|existing| existing != &id));
-   IGNORED.with(|ignored| ignored.borrow_mut().retain(|existing| existing != &id));
-}
-
-fn replace_from_list(list: &[Json]) {
-   BLOCKED.with(|blocked| blocked.borrow_mut().clear());
-   IGNORED.with(|ignored| ignored.borrow_mut().clear());
-   for rel in list {
-      apply_relationship(rel);
-   }
-   let blocked = BLOCKED.with(|blocked| blocked.borrow().clone());
-   let ignored = IGNORED.with(|ignored| ignored.borrow().clone());
-   let _ = storage::set(
-      CACHE_KEY,
-      &json!({ "blocked": blocked, "ignored": ignored }).to_string(),
-   );
-}
-
-fn read_cache() {
-   let Some(cached) = storage::get(CACHE_KEY) else {
-      return;
-   };
-   let Ok(cached) = serde_json::from_str::<Json>(&cached) else {
-      return;
-   };
-   if let Some(blocked) = cached.get("blocked").and_then(Json::as_array) {
-      for id in blocked {
-         if let Some(id) = id.as_str() {
-            BLOCKED.with(|blocked_set| blocked_set.borrow_mut().push(id.to_owned()));
-         }
-      }
-   }
-   if let Some(ignored) = cached.get("ignored").and_then(Json::as_array) {
-      for id in ignored {
-         if let Some(id) = id.as_str() {
-            IGNORED.with(|ignored_set| ignored_set.borrow_mut().push(id.to_owned()));
-         }
-      }
-   }
-}
-
-async fn load_relationships() -> Result<(), String> {
-   let response = sunbird::plugin::discord::get("/users/@me/relationships".to_owned())
-      .await
-      .map_err(|err| format!("{err:?}"))?;
-   if !(200..300).contains(&response.status) {
-      return Err(format!("relationships HTTP {}", response.status));
-   }
-   let Ok(data) = serde_json::from_str::<Json>(&response.body) else {
-      return Err("relationships JSON".to_owned());
-   };
-   if let Some(list) = data.as_array() {
-      replace_from_list(list);
-   }
-   Ok(())
+      .cloned()
+      .collect()
 }
 
 fn query_of(path: &str) -> Vec<(String, String)> {
@@ -230,12 +211,18 @@ fn query_value(query: &[(String, String)], key: &str) -> Option<String> {
       .map(|(_, value)| value.clone())
 }
 
-fn visible(list: &[Json]) -> Vec<Json> {
-   list
-      .iter()
-      .filter(|message| !should_hide(author_id(message).as_deref()))
-      .cloned()
-      .collect()
+async fn load_relationships() -> Result<(), String> {
+   let response = sunbird::plugin::discord::get("/users/@me/relationships".to_owned()).await?;
+   if !(200..300).contains(&response.status) {
+      return Err(format!("relationships HTTP {}", response.status));
+   }
+   let Ok(data) = serde_json::from_str::<Json>(&response.body) else {
+      return Err("relationships JSON".to_owned());
+   };
+   if let Some(list) = data.as_array() {
+      STATE.with_borrow_mut(|state| state.replace_from_list(list));
+   }
+   Ok(())
 }
 
 async fn full_page(channel_path: &str, direction: &str, page: &[Json]) -> Option<Vec<Json>> {
@@ -252,27 +239,13 @@ async fn full_page(channel_path: &str, direction: &str, page: &[Json]) -> Option
       let anchor = if direction == "before" {
          raw.last()
             .and_then(|message| message.get("id"))
-            .and_then(|id| {
-               match id {
-                  Json::String(id) => Some(id.clone()),
-                  Json::Number(id) => Some(id.to_string()),
-                  _ => None,
-               }
-            })
+            .and_then(snowflake_str)
       } else {
          raw.first()
             .and_then(|message| message.get("id"))
-            .and_then(|id| {
-               match id {
-                  Json::String(id) => Some(id.clone()),
-                  Json::Number(id) => Some(id.to_string()),
-                  _ => None,
-               }
-            })
+            .and_then(snowflake_str)
       };
-      let Some(anchor) = anchor else {
-         return None;
-      };
+      let anchor = anchor?;
       let response =
          sunbird::plugin::discord::get(format!("{channel_path}?limit=100&{direction}={anchor}"))
             .await
@@ -283,10 +256,8 @@ async fn full_page(channel_path: &str, direction: &str, page: &[Json]) -> Option
       let Ok(more) = serde_json::from_str::<Json>(&response.body) else {
          return None;
       };
-      let Some(more) = more.as_array() else {
-         return None;
-      };
-      raw = more.clone();
+      let more = more.as_array()?;
+      raw = more.to_vec();
       let more_visible = visible(more);
       if direction == "before" {
          kept.extend(more_visible);
@@ -324,64 +295,71 @@ impl Plugin for NoBlockedMessages {
          ),
          kind:        Kind::Switch(true),
       }]);
-      read_cache();
+      STATE.with_borrow_mut(|state| state.read_cache());
       let all = Filter {
          channel: None,
          guild:   None,
          author:  None,
       };
       let mut hooks = Vec::new();
-      hooks
-         .push(intercept(0, Event::MessageCreate, all.clone()).map_err(|err| format!("{err:?}"))?);
-      hooks
-         .push(intercept(1, Event::MessageUpdate, all.clone()).map_err(|err| format!("{err:?}"))?);
+      hooks.push(intercept(
+         Hook::MessageCreate.into(),
+         Event::MessageCreate,
+         all,
+      )?);
+      hooks.push(intercept(
+         Hook::MessageUpdate.into(),
+         Event::MessageUpdate,
+         all,
+      )?);
       for (tag, name) in [
-         (2, "RELATIONSHIP_ADD"),
-         (3, "RELATIONSHIP_UPDATE"),
-         (4, "RELATIONSHIP_REMOVE"),
+         (Hook::RelationshipAdd, "RELATIONSHIP_ADD"),
+         (Hook::RelationshipUpdate, "RELATIONSHIP_UPDATE"),
+         (Hook::RelationshipRemove, "RELATIONSHIP_REMOVE"),
       ] {
-         hooks.push(intercept_raw(tag, name, all.clone()).map_err(|err| format!("{err:?}"))?);
+         hooks.push(intercept_raw(tag.into(), name, all)?);
       }
       HOOKS.set(hooks);
-      let mut interceptors = Vec::new();
-      interceptors.push(intercept_responses(5, &Route {
-         method:   Some(Method::Get),
-         prefix:   Some("/users/@me/relationships".to_owned()),
-         suffix:   None,
-         contains: None,
-      }));
-      interceptors.push(intercept_responses(6, &Route {
-         method:   Some(Method::Get),
-         prefix:   Some("/channels/".to_owned()),
-         suffix:   Some("/messages".to_owned()),
-         contains: None,
-      }));
+      let interceptors = vec![
+         intercept_responses(Hook::RelationshipsGet.into(), &Route {
+            method:   Some(Method::Get),
+            prefix:   Some("/users/@me/relationships".to_owned()),
+            suffix:   None,
+            contains: None,
+         }),
+         intercept_responses(Hook::MessagesGet.into(), &Route {
+            method:   Some(Method::Get),
+            prefix:   Some("/channels/".to_owned()),
+            suffix:   Some("/messages".to_owned()),
+            contains: None,
+         }),
+      ];
       INTERCEPTORS.set(interceptors);
       if load_relationships().await.is_err() {
-         RETRY.set(true);
+         STATE.with_borrow_mut(|state| state.retry = true);
       }
       Ok(())
    }
 
-   fn rewrite(tag: u32, payload: &Payload) -> rewrite_handler::Verdict {
+   fn rewrite(tag: Hook, payload: &Payload) -> rewrite_handler::Verdict {
       let raw = payload.raw_json();
       let Ok(json) = serde_json::from_str::<Json>(&raw) else {
          return rewrite_handler::Verdict::Keep;
       };
       match tag {
-         0 | 1 => {
-            if should_hide(author_id(&json).as_deref()) {
+         Hook::MessageCreate | Hook::MessageUpdate => {
+            if STATE.with(|state| state.borrow().should_hide(author_id(&json).as_deref())) {
                rewrite_handler::Verdict::Drop
             } else {
                rewrite_handler::Verdict::Keep
             }
          },
-         2 | 3 => {
-            apply_relationship(&json);
+         Hook::RelationshipAdd | Hook::RelationshipUpdate => {
+            STATE.with_borrow_mut(|state| state.apply_relationship(&json));
             rewrite_handler::Verdict::Keep
          },
-         4 => {
-            remove_relationship(&json);
+         Hook::RelationshipRemove => {
+            STATE.with_borrow_mut(|state| state.remove_relationship(&json));
             rewrite_handler::Verdict::Keep
          },
          _ => rewrite_handler::Verdict::Keep,
@@ -389,11 +367,11 @@ impl Plugin for NoBlockedMessages {
    }
 
    async fn discord_rewrite_response(
-      tag: u32,
+      tag: Hook,
       request: Request,
       response: Response,
    ) -> Option<Response> {
-      if tag == 5 {
+      if tag == Hook::RelationshipsGet {
          if !(200..300).contains(&response.status) {
             return None;
          }
@@ -401,19 +379,19 @@ impl Plugin for NoBlockedMessages {
             return None;
          };
          if let Some(list) = data.as_array() {
-            replace_from_list(list);
+            STATE.with_borrow_mut(|state| state.replace_from_list(list));
          }
          return None;
       }
-      if tag != 6 {
+      if tag != Hook::MessagesGet {
          return None;
       }
-      if RETRY.with(|retry| {
-         let mut retry = retry.borrow_mut();
-         let was = *retry;
-         *retry = false;
+      let retry = STATE.with_borrow_mut(|state| {
+         let was = state.retry;
+         state.retry = false;
          was
-      }) {
+      });
+      if retry {
          let _ = load_relationships().await;
       }
       if !(200..300).contains(&response.status) {
@@ -422,9 +400,7 @@ impl Plugin for NoBlockedMessages {
       let Ok(list) = serde_json::from_str::<Json>(&response.body) else {
          return None;
       };
-      let Some(list) = list.as_array() else {
-         return None;
-      };
+      let list = list.as_array()?;
       let page = list.clone();
       if visible(&page).len() == page.len() {
          return None;

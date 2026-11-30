@@ -3,8 +3,12 @@ use std::{
    collections::HashMap,
 };
 
-use serde::Deserialize;
+use serde::{
+   Deserialize,
+   Serialize,
+};
 use serde_json::{
+   Map,
    Value,
    json,
 };
@@ -49,24 +53,54 @@ sunbird_sdk::plugin! {
 
 #[derive(Deserialize)]
 struct Branding {
-   titles:     Vec<Title>,
-   thumbnails: Vec<Thumbnail>,
+   titles:     Vec<CrowdTitle>,
+   thumbnails: Vec<CrowdThumbnail>,
 }
 
 #[derive(Deserialize)]
-struct Title {
+struct CrowdTitle {
    title:    String,
    original: bool,
    votes:    i64,
    locked:   bool,
 }
 
+impl CrowdTitle {
+   fn trusted(&self) -> bool {
+      !self.original && (self.votes >= 0 || self.locked)
+   }
+}
+
 #[derive(Deserialize)]
-struct Thumbnail {
+struct CrowdThumbnail {
    timestamp: Option<i64>,
    original:  bool,
    votes:     i64,
    locked:    bool,
+}
+
+impl CrowdThumbnail {
+   fn trusted(&self) -> bool {
+      !self.original && (self.votes >= 0 || self.locked)
+   }
+
+   fn url(&self, video_id: &VideoId) -> Option<String> {
+      let timestamp = self.timestamp?;
+      Some(format!(
+         "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID={}&time={timestamp}",
+         video_id.0
+      ))
+   }
+}
+
+impl Branding {
+   fn trusted_title(&self) -> Option<&CrowdTitle> {
+      self.titles.iter().find(|entry| entry.trusted())
+   }
+
+   fn trusted_thumbnail(&self) -> Option<&CrowdThumbnail> {
+      self.thumbnails.iter().find(|entry| entry.trusted())
+   }
 }
 
 #[derive(Default, Clone)]
@@ -75,41 +109,33 @@ struct Replacement {
    thumbnail: Option<String>,
 }
 
-fn video_id(url: &str) -> Option<String> {
-   let lower = url.to_ascii_lowercase();
-   let (after, watch) = if let Some(at) = lower.find("youtube.com/watch") {
-      (at + "youtube.com/watch".len(), true)
-   } else if let Some(at) = lower.find("youtube.com/shorts/") {
-      (at + "youtube.com/shorts/".len(), false)
-   } else if let Some(at) = lower.find("youtu.be/") {
-      (at + "youtu.be/".len(), false)
-   } else {
-      return None;
-   };
-   let rest = url.get(after..)?;
-   let id = if watch {
-      let query = rest.strip_prefix('?').unwrap_or(rest);
-      let at = query.find("v=")?;
-      let rest = &query[at + 2..];
-      let end = rest
-         .find(|c: char| c == '&' || c == '?' || c == '#' || c == '/')
-         .unwrap_or(rest.len());
-      &rest[..end]
-   } else {
-      let end = rest
-         .find(|c: char| c == '?' || c == '#' || c == '/')
-         .unwrap_or(rest.len());
-      &rest[..end]
-   };
-   (id.len() == 11).then(|| id.to_owned())
-}
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct VideoId(String);
 
-fn trusted(entry: &Title) -> bool {
-   !entry.original && (entry.votes >= 0 || entry.locked)
-}
-
-fn trusted_thumb(entry: &Thumbnail) -> bool {
-   !entry.original && (entry.votes >= 0 || entry.locked)
+impl VideoId {
+   fn from_url(url: &str) -> Option<Self> {
+      let lower = url.to_ascii_lowercase();
+      let (after, watch) = if let Some(at) = lower.find("youtube.com/watch") {
+         (at + "youtube.com/watch".len(), true)
+      } else if let Some(at) = lower.find("youtube.com/shorts/") {
+         (at + "youtube.com/shorts/".len(), false)
+      } else {
+         let at = lower.find("youtu.be/")?;
+         (at + "youtu.be/".len(), false)
+      };
+      let rest = url.get(after..)?;
+      let id = if watch {
+         let query = rest.strip_prefix('?').unwrap_or(rest);
+         let at = query.find("v=")?;
+         let rest = &query[at + 2..];
+         let end = rest.find(['&', '?', '#', '/']).unwrap_or(rest.len());
+         &rest[..end]
+      } else {
+         let end = rest.find(['?', '#', '/']).unwrap_or(rest.len());
+         &rest[..end]
+      };
+      (id.len() == 11).then(|| Self(id.to_owned()))
+   }
 }
 
 fn strip_gt(text: &str) -> String {
@@ -120,13 +146,14 @@ fn strip_gt(text: &str) -> String {
       if bytes[at] == b'>' {
          let prev = if at == 0 { b' ' } else { bytes[at - 1] };
          let next = bytes.get(at + 1).copied();
-         if (at == 0 || prev.is_ascii_whitespace())
-            && next.is_some_and(|next| !next.is_ascii_whitespace())
+         if let Some(next) = next
+            && (at == 0 || prev.is_ascii_whitespace())
+            && !next.is_ascii_whitespace()
          {
             if at > 0 {
                out.push(prev as char);
             }
-            out.push(next.unwrap() as char);
+            out.push(next as char);
             at += 2;
             continue;
          }
@@ -137,63 +164,137 @@ fn strip_gt(text: &str) -> String {
    out
 }
 
+#[derive(Clone, Serialize)]
+struct Message(Map<String, Value>);
+
+impl Message {
+   fn parse(raw: &str) -> Option<Message> {
+      let map = serde_json::from_str::<Map<String, Value>>(raw).ok()?;
+      Some(Message(map))
+   }
+
+   fn id(&self) -> Option<&str> {
+      self.0.get("id")?.as_str()
+   }
+
+   fn channel_id(&self) -> Option<&str> {
+      self.0.get("channel_id")?.as_str()
+   }
+
+   fn guild_id(&self) -> Option<&str> {
+      self.0.get("guild_id")?.as_str()
+   }
+
+   fn embeds(&self) -> Vec<Embed> {
+      let Some(Value::Array(embeds)) = self.0.get("embeds") else {
+         return vec![];
+      };
+      embeds
+         .iter()
+         .filter_map(|embed| embed.as_object())
+         .map(|embed| Embed(embed.clone()))
+         .collect()
+   }
+
+   fn set_embeds(&mut self, embeds: Vec<Embed>) {
+      self.0.insert(
+         "embeds".to_owned(),
+         Value::Array(
+            embeds
+               .into_iter()
+               .map(|embed| Value::Object(embed.0))
+               .collect(),
+         ),
+      );
+   }
+}
+
+#[derive(Clone, Serialize)]
+struct Embed(Map<String, Value>);
+
+impl Embed {
+   fn url(&self) -> Option<&str> {
+      self.0.get("url")?.as_str()
+   }
+
+   fn title(&self) -> Option<&str> {
+      self.0.get("title")?.as_str()
+   }
+
+   fn set_title(&mut self, title: &str) {
+      self
+         .0
+         .insert("title".to_owned(), Value::String(title.to_owned()));
+   }
+
+   fn thumbnail_url(&self) -> Option<&str> {
+      self.0.get("thumbnail")?.get("url")?.as_str()
+   }
+
+   fn set_thumbnail_url(&mut self, url: &str) {
+      let Some(thumb) = self.0.get_mut("thumbnail") else {
+         return;
+      };
+      let Some(thumb) = thumb.as_object_mut() else {
+         return;
+      };
+      thumb.insert("url".to_owned(), Value::String(url.to_owned()));
+      thumb.insert("proxy_url".to_owned(), Value::String(url.to_owned()));
+   }
+}
+
+struct Cache(HashMap<VideoId, Replacement>);
+
+impl Cache {
+   fn get(&self, id: &VideoId) -> Option<Replacement> {
+      self.0.get(id).cloned()
+   }
+
+   fn insert(&mut self, id: VideoId, replacement: Replacement) {
+      if self.0.len() >= 512
+         && let Some(oldest) = self.0.keys().next().cloned()
+      {
+         self.0.remove(&oldest);
+      }
+      self.0.insert(id, replacement);
+   }
+}
+
 thread_local! {
-   static CACHE: RefCell<HashMap<String, Replacement>> = RefCell::new(HashMap::new());
+   static CACHE: RefCell<Cache> = RefCell::new(Cache(HashMap::new()));
    static HOOKS: RefCell<Option<(Subscription, Subscription, Interceptor)>> = const { RefCell::new(None) };
 }
 
 type Interceptor = sunbird::plugin::discord::Interceptor;
 
-async fn lookup(id: &str) -> Replacement {
-   if let Some(cached) = CACHE.with_borrow(|cache| cache.get(id).cloned()) {
+async fn lookup(id: &VideoId) -> Replacement {
+   if let Some(cached) = CACHE.with_borrow(|cache| cache.get(id)) {
       return cached;
    }
    let response = http_fetch(id).await;
    let replacement = match response {
       Ok(branding) => {
-         let title = branding
-            .titles
-            .iter()
-            .find(|entry| trusted(entry))
-            .map(|entry| strip_gt(&entry.title));
-         let thumbnail = branding
-            .thumbnails
-            .iter()
-            .find(|entry| trusted_thumb(entry))
-            .and_then(|entry| {
-               entry.timestamp.map(|timestamp| {
-                  format!(
-                     "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID={id}&time={timestamp}"
-                  )
-               })
-            });
+         let title = branding.trusted_title().map(|entry| strip_gt(&entry.title));
+         let thumbnail = branding.trusted_thumbnail().and_then(|entry| entry.url(id));
          Replacement { title, thumbnail }
       },
       Err(err) => {
-         write(Level::Warn, &format!("dearrow {id}: {err}"));
+         write(Level::Warn, &format!("dearrow {}: {err}", id.0));
          Replacement::default()
       },
    };
-   CACHE.with_borrow_mut(|cache| {
-      if cache.len() >= 512 {
-         if let Some(oldest) = cache.keys().next().cloned() {
-            cache.remove(&oldest);
-         }
-      }
-      cache.insert(id.to_owned(), replacement.clone());
-   });
+   CACHE.with_borrow_mut(|cache| cache.insert(id.clone(), replacement.clone()));
    replacement
 }
 
-async fn http_fetch(id: &str) -> Result<Branding, String> {
+async fn http_fetch(id: &VideoId) -> Result<Branding, String> {
    let response = sunbird::plugin::http::fetch(HttpRequest {
       method:  HttpMethod::Get,
-      url:     format!("https://sponsor.ajay.app/api/branding?videoID={id}"),
+      url:     format!("https://sponsor.ajay.app/api/branding?videoID={}", id.0),
       headers: vec![],
       body:    None,
    })
-   .await
-   .map_err(|err| format!("{err:?}"))?;
+   .await?;
    if response.status != 200 {
       return Ok(Branding {
          titles:     vec![],
@@ -203,61 +304,53 @@ async fn http_fetch(id: &str) -> Result<Branding, String> {
    serde_json::from_slice(&response.body).map_err(|err| err.to_string())
 }
 
-async fn apply(embeds: &mut Vec<Value>) -> bool {
+async fn apply(embeds: &mut [Embed]) -> bool {
    let mut changed = false;
    for embed in embeds.iter_mut() {
-      let Some(url) = embed.get("url").and_then(Value::as_str) else {
+      let Some(url) = embed.url() else {
          continue;
       };
-      let Some(id) = video_id(url) else {
+      let Some(id) = VideoId::from_url(url) else {
          continue;
       };
-      let Replacement { title, thumbnail } = lookup(&id).await;
-      let titles = settings::get("titles");
-      let thumbnails = settings::get("thumbnails");
-      let titles_on = matches!(titles, SettingValue::Switch(true));
-      let thumbnails_on = matches!(thumbnails, SettingValue::Switch(true));
-      if let Some(title) = title.filter(|_| titles_on) {
-         if embed.get("title").and_then(Value::as_str) != Some(title.as_str()) {
-            embed["title"] = Value::String(title);
-            changed = true;
-         }
+      let replacement = lookup(&id).await;
+      let titles_on = matches!(settings::get("titles"), SettingValue::Switch(true));
+      let thumbnails_on = matches!(settings::get("thumbnails"), SettingValue::Switch(true));
+      if let Some(title) = replacement.title.as_deref()
+         && titles_on
+         && embed.title() != Some(title)
+      {
+         embed.set_title(title);
+         changed = true;
       }
-      if let Some(thumbnail) = thumbnail.filter(|_| thumbnails_on) {
-         if let Some(thumb) = embed.get_mut("thumbnail") {
-            if thumb.get("url").and_then(Value::as_str) != Some(thumbnail.as_str()) {
-               let mut new_thumb = thumb.clone();
-               new_thumb["url"] = Value::String(thumbnail.clone());
-               new_thumb["proxy_url"] = Value::String(thumbnail);
-               *thumb = new_thumb;
-               changed = true;
-            }
-         }
+      if let Some(thumbnail) = replacement.thumbnail.as_deref()
+         && thumbnails_on
+         && embed.thumbnail_url() != Some(thumbnail)
+      {
+         embed.set_thumbnail_url(thumbnail);
+         changed = true;
       }
    }
    changed
 }
 
-async fn rebrand(message: &Value) {
-   let Some(embeds) = message.get("embeds").and_then(Value::as_array).cloned() else {
+async fn rebrand(message: &Message) {
+   let Some(id) = message.id() else {
       return;
    };
-   let mut embeds = embeds;
+   let Some(channel_id) = message.channel_id() else {
+      return;
+   };
+   let mut embeds = message.embeds();
    if !apply(&mut embeds).await {
       return;
    }
-   let Some(id) = message.get("id").and_then(Value::as_str) else {
-      return;
-   };
-   let Some(channel_id) = message.get("channel_id").and_then(Value::as_str) else {
-      return;
-   };
    let mut payload = json!({
       "id": id,
       "channel_id": channel_id,
       "embeds": embeds,
    });
-   if let Some(guild_id) = message.get("guild_id").and_then(Value::as_str) {
+   if let Some(guild_id) = message.guild_id() {
       payload["guild_id"] = Value::String(guild_id.to_owned());
    }
    let _ = enqueue(Event::MessageUpdate, &payload.to_string());
@@ -288,10 +381,8 @@ impl Plugin for Dearrow {
             author:  None,
          }
       };
-      let create = sunbird::plugin::gateway::subscribe(0, Event::MessageCreate, all())
-         .map_err(|err| format!("{err:?}"))?;
-      let update = sunbird::plugin::gateway::subscribe(0, Event::MessageUpdate, all())
-         .map_err(|err| format!("{err:?}"))?;
+      let create = sunbird::plugin::gateway::subscribe(0, Event::MessageCreate, all())?;
+      let update = sunbird::plugin::gateway::subscribe(0, Event::MessageUpdate, all())?;
       let interceptor = intercept_responses(0, &Route {
          method:   Some(Method::Get),
          prefix:   Some("/channels/".to_owned()),
@@ -304,7 +395,7 @@ impl Plugin for Dearrow {
 
    async fn gateway_event(_tag: u32, payload: &Payload) {
       let raw = payload.raw_json();
-      let Ok(message) = serde_json::from_str::<Value>(&raw) else {
+      let Some(message) = Message::parse(&raw) else {
          return;
       };
       rebrand(&message).await;
@@ -320,24 +411,30 @@ impl Plugin for Dearrow {
       {
          return None;
       }
-      let Ok(mut messages) = serde_json::from_str::<Vec<Value>>(&response.body) else {
+      let Ok(raw_messages) = serde_json::from_str::<Vec<Map<String, Value>>>(&response.body) else {
          return None;
       };
+      let mut messages = raw_messages.into_iter().map(Message).collect::<Vec<_>>();
       let mut any = false;
       for message in messages.iter_mut() {
-         let Some(embeds) = message.get_mut("embeds").and_then(Value::as_array_mut) else {
-            continue;
-         };
-         if apply(embeds).await {
+         let mut embeds = message.embeds();
+         if apply(&mut embeds).await {
+            message.set_embeds(embeds);
             any = true;
          }
       }
       if !any {
          return None;
       }
+      let body = Value::Array(
+         messages
+            .into_iter()
+            .map(|message| Value::Object(message.0))
+            .collect(),
+      );
       Some(Response {
          status: 200,
-         body:   serde_json::to_string(&messages).unwrap_or_default(),
+         body:   body.to_string(),
       })
    }
 }

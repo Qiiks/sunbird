@@ -44,6 +44,48 @@ fn digits(text: &str) -> bool {
    text.len() >= 17 && text.len() <= 20 && text.chars().all(|c| c.is_ascii_digit())
 }
 
+struct Message<'a>(&'a Json);
+
+impl Message<'_> {
+   fn bot(&self) -> bool {
+      self
+         .0
+         .get("author")
+         .and_then(|author| author.get("bot"))
+         .and_then(Json::as_bool)
+         .unwrap_or(false)
+   }
+
+   fn snowflake(&self, value: &Json) -> Option<u64> {
+      match value {
+         Json::String(text) if digits(text) => text.parse().ok(),
+         Json::Number(number) => {
+            let text = number.to_string();
+            if digits(&text) {
+               text.parse().ok()
+            } else {
+               None
+            }
+         },
+         _ => None,
+      }
+   }
+
+   fn id(&self) -> Option<u64> {
+      self.0.get("id").and_then(|id| self.snowflake(id))
+   }
+
+   fn nonce(&self) -> Option<u64> {
+      self.0.get("nonce").and_then(|nonce| self.snowflake(nonce))
+   }
+
+   fn delay(&self) -> Option<u64> {
+      let id = self.id()?;
+      let nonce = self.nonce()?;
+      Some(sent_at(id).saturating_sub(sent_at(nonce)))
+   }
+}
+
 struct MessageLatency;
 
 impl Plugin for MessageLatency {
@@ -66,8 +108,7 @@ impl Plugin for MessageLatency {
          channel: None,
          guild:   None,
          author:  None,
-      })
-      .map_err(|err| format!("{err:?}"))?;
+      })?;
       HOOK.set(Some(hook));
       Ok(())
    }
@@ -82,44 +123,13 @@ impl Plugin for MessageLatency {
       let Ok(json) = serde_json::from_str::<Json>(&raw) else {
          return rewrite_handler::Verdict::Keep;
       };
-      let bot = json
-         .get("author")
-         .and_then(|author| author.get("bot"))
-         .and_then(Json::as_bool)
-         .unwrap_or(false);
-      if !show_bots && bot {
+      let json = Message(&json);
+      if !show_bots && json.bot() {
          return rewrite_handler::Verdict::Keep;
       }
-      let nonce = json.get("nonce").and_then(|nonce| {
-         match nonce {
-            Json::String(nonce) => Some(nonce.clone()),
-            Json::Number(nonce) => Some(nonce.to_string()),
-            _ => None,
-         }
-      });
-      let Some(nonce) = nonce else {
+      let Some(delay) = json.delay() else {
          return rewrite_handler::Verdict::Keep;
       };
-      let id = json.get("id").and_then(|id| {
-         match id {
-            Json::String(id) => Some(id.clone()),
-            Json::Number(id) => Some(id.to_string()),
-            _ => None,
-         }
-      });
-      let Some(id) = id else {
-         return rewrite_handler::Verdict::Keep;
-      };
-      if !digits(&nonce) || !digits(&id) {
-         return rewrite_handler::Verdict::Keep;
-      }
-      let Ok(id) = id.parse::<u64>() else {
-         return rewrite_handler::Verdict::Keep;
-      };
-      let Ok(nonce) = nonce.parse::<u64>() else {
-         return rewrite_handler::Verdict::Keep;
-      };
-      let delay = sent_at(id).saturating_sub(sent_at(nonce));
       if delay < threshold as u64 * 1000 || delay > DAY {
          return rewrite_handler::Verdict::Keep;
       }
