@@ -230,6 +230,8 @@ pub struct Host {
    engine:   Engine,
    linker:   Linker<Guest>,
    plugins:  Mutex<BTreeMap<String, Arc<Plugin>>>,
+   /// The components the patcher bundled, which a Discord update carries over.
+   bundled:  Mutex<BTreeMap<String, Arc<[u8]>>>,
    /// Blocking calls in flight, which the ticker thread advances the epoch for.
    blocking: AtomicUsize,
    ticker:   Mutex<Option<thread::Thread>>,
@@ -291,6 +293,7 @@ pub fn start(home: &Path) -> Result<&'static Host, WasmError> {
          engine,
          linker,
          plugins: Mutex::new(BTreeMap::new()),
+         bundled: Mutex::new(BTreeMap::new()),
          blocking: AtomicUsize::new(0),
          ticker: Mutex::new(None),
          cache,
@@ -604,6 +607,26 @@ impl Host {
       lock(&self.plugins).get(name).cloned()
    }
 
+   /// The component the patcher bundled as plugin `name`.
+   #[must_use]
+   pub fn bundled(&self, name: &str) -> Option<Arc<[u8]>> {
+      lock(&self.bundled).get(name).cloned()
+   }
+
+   /// The component plugin `name` runs.
+   #[must_use]
+   pub fn code(&self, name: &str) -> Option<Arc<[u8]>> {
+      self.plugin(name).map(|plugin| Arc::clone(&plugin.bytes))
+   }
+
+   /// What plugin `name`'s imports grant it.
+   #[must_use]
+   pub fn permissions(&self, name: &str) -> Option<Arc<Permissions>> {
+      self
+         .plugin(name)
+         .map(|plugin| Arc::clone(&plugin.shared.permissions))
+   }
+
    #[must_use]
    pub fn owns(&self, name: &str) -> bool {
       lock(&self.plugins).contains_key(name)
@@ -635,14 +658,30 @@ impl Host {
       }
    }
 
-   /// Loads every `*.wasm` file in `dir` as the user left it in
-   /// `choices_path`, and returns the names that started.
-   pub fn load_installed(&'static self, dir: &Path, choices_path: &Path) -> Vec<String> {
-      let Ok(entries) = std::fs::read_dir(dir) else {
-         return Vec::new();
-      };
-      let mut names = Vec::new();
-      for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
+   /// Loads `bundled` and every `*.wasm` file in `dir`, a file replacing the
+   /// bundled plugin of its name, as the user left them in `choices_path`, and
+   /// returns the names that started.
+   pub fn load_installed(
+      &'static self,
+      dir: &Path,
+      choices_path: &Path,
+      bundled: BTreeMap<String, Vec<u8>>,
+   ) -> Vec<String> {
+      lock(&self.bundled).extend(
+         bundled
+            .iter()
+            .map(|(name, bytes)| (name.clone(), Arc::<[u8]>::from(bytes.as_slice()))),
+      );
+      let mut found = bundled
+         .into_iter()
+         .map(|(name, bytes)| (name, Ok(bytes)))
+         .collect::<BTreeMap<_, _>>();
+      for path in std::fs::read_dir(dir)
+         .into_iter()
+         .flatten()
+         .filter_map(Result::ok)
+         .map(|entry| entry.path())
+      {
          let Some(name) = path
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -650,16 +689,20 @@ impl Host {
          else {
             continue;
          };
-         let loaded = std::fs::read(&path)
+         found.insert(name.to_owned(), std::fs::read(&path));
+      }
+      let mut names = Vec::new();
+      for (name, bytes) in found {
+         let loaded = bytes
             .map_err(|err| {
                WasmError::Start {
-                  name:    name.to_owned(),
+                  name:    name.clone(),
                   message: err.to_string(),
                }
             })
-            .and_then(|bytes| self.load(name, bytes, choices(choices_path, name)));
+            .and_then(|bytes| self.load(&name, bytes, choices(choices_path, &name)));
          match loaded {
-            Ok(()) => names.push(name.to_owned()),
+            Ok(()) => names.push(name),
             Err(err) => log::error!("{err}, loading the other plugins"),
          }
       }
@@ -883,6 +926,47 @@ pub fn choices(path: &Path, name: &str) -> Choices {
       enabled,
       chosen: saved.settings.remove(name).unwrap_or_default(),
    }
+}
+
+/// What a component would be granted as plugin `name`.
+///
+/// Reads its import names without compiling it. Updates staged for a newer
+/// loader may import interfaces this one lacks, which only that loader can
+/// judge.
+pub fn grants_of(name: &str, bytes: &[u8]) -> Result<Permissions, WasmError> {
+   let broken = |err: wasmparser::BinaryReaderError| {
+      WasmError::Compile {
+         name:    name.to_owned(),
+         message: err.to_string(),
+      }
+   };
+   let mut grants = BTreeSet::new();
+   for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+      let payload = payload.map_err(broken)?;
+      let wasmparser::Payload::ComponentImportSection(imports) = payload else {
+         continue;
+      };
+      for import in imports {
+         let import = import.map_err(broken)?;
+         let interface = import
+            .name
+            .name
+            .strip_prefix("sunbird:plugin/")
+            .and_then(|rest| rest.split('@').next());
+         if let Some((_, grant)) =
+            interface.and_then(|interface| GRANTED.iter().find(|(known, _)| *known == interface))
+         {
+            grants.extend(*grant);
+         }
+      }
+   }
+   Ok(Permissions::Declared(grants))
+}
+
+/// The version a component's manifest names.
+#[must_use]
+pub fn version_of(bytes: &[u8]) -> Option<String> {
+   manifest(bytes)?.version
 }
 
 /// Reads the `sunbird:manifest` custom section, which the core module carries

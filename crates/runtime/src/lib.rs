@@ -6,11 +6,16 @@
 //! a plugin's hook turns its event on.
 
 use std::{
+   collections::{
+      BTreeMap,
+      BTreeSet,
+   },
    path::{
       Path,
       PathBuf,
    },
    sync::{
+      Arc,
       Mutex,
       OnceLock,
       atomic::{
@@ -31,6 +36,8 @@ use phoenix_sigs::{
       GatewayRegistry,
    },
 };
+
+use crate::permissions::Permissions;
 
 mod atomic_file;
 pub mod console;
@@ -93,7 +100,7 @@ pub enum Error {
    PluginGitHubPage { url: String },
    #[error("{url}: the gist has {found} .js files, link one with its #file- anchor")]
    PluginGist { url: String, found: usize },
-   #[error("{name}: plugin files are .js files")]
+   #[error("{name}: plugin files are .js or .wasm files")]
    PluginFile { name: String },
    #[error("{name}: the download is a web page, not a plugin")]
    PluginPage { name: String },
@@ -118,6 +125,8 @@ pub enum Error {
    Wasm(#[source] wasm::WasmError),
    #[error("{url}: the download is not UTF-8 text")]
    NotUtf8 { url: String },
+   #[error("{name}: wasm plugins do not run on iOS yet")]
+   WasmOnIos { name: String },
    #[error(transparent)]
    Fetch(#[from] fetch::FetchError),
    #[error("update Sunbird to {version} first, the site's plugins need it")]
@@ -153,11 +162,21 @@ pub fn set_platform(platform: &'static dyn Platform) {
    let _ = PLATFORM.set(platform);
 }
 
-/// A plugin bundle, an esbuild IIFE that receives the `phoenix` API.
+/// A plugin the patcher bundled into the app.
 pub struct Plugin {
-   pub name:   String,
-   pub source: String,
+   pub name: String,
+   pub code: Code,
 }
+
+pub enum Code {
+   /// An esbuild IIFE that receives the `phoenix` API.
+   Js(String),
+   /// A component built by `plugin-pack`.
+   Wasm(Vec<u8>),
+}
+
+/// The first bytes of every wasm module and component.
+pub const WASM_MAGIC: &[u8] = b"\0asm";
 
 #[derive(Clone, Debug)]
 pub enum PluginState {
@@ -384,6 +403,56 @@ fn wasm_owner(name: &str) -> Option<&'static wasm::Host> {
    wasm::host().filter(|host| host.owns(name))
 }
 
+/// The CRC-32 of the code plugin `name` runs, its component or its JS source.
+#[must_use]
+pub fn code_crc(name: &str) -> Option<u32> {
+   #[cfg(not(target_os = "ios"))]
+   if let Some(host) = wasm_owner(name) {
+      return host.code(name).map(|code| crc32fast::hash(&code));
+   }
+   source(name).map(|source| crc32fast::hash(source.as_bytes()))
+}
+
+/// Whether plugin `name` runs as a wasm component.
+#[must_use]
+pub fn runs_wasm(name: &str) -> bool {
+   #[cfg(not(target_os = "ios"))]
+   return wasm_owner(name).is_some();
+   #[cfg(target_os = "ios")]
+   {
+      let _ = name;
+      false
+   }
+}
+
+/// What plugin `name` may reach as it runs now.
+#[must_use]
+pub fn reach(name: &str) -> Option<Arc<Permissions>> {
+   #[cfg(not(target_os = "ios"))]
+   if let Some(host) = wasm_owner(name) {
+      return host.permissions(name);
+   }
+   let source = source(name)?;
+   Some(Arc::new(
+      source
+         .parse::<Permissions>()
+         .unwrap_or_else(|_| Permissions::Declared(BTreeSet::new())),
+   ))
+}
+
+/// What component `bytes` would reach as plugin `name`.
+pub fn component_reach(name: &str, bytes: &[u8]) -> Result<Permissions, Error> {
+   #[cfg(target_os = "ios")]
+   {
+      let _ = bytes;
+      Err(Error::WasmOnIos {
+         name: name.to_owned(),
+      })
+   }
+   #[cfg(not(target_os = "ios"))]
+   wasm::grants_of(name, bytes).map_err(Error::Wasm)
+}
+
 /// Whether a wasm plugin wants to see outgoing messages.
 #[must_use]
 pub fn wasm_intercepts_sends() -> bool {
@@ -549,12 +618,8 @@ pub fn install(url: &str) -> Result<installer::Installed, Error> {
       installer::Link::File { url, name } => (url, name),
       installer::Link::Gist { id, anchor } => installer::gist(url, &id, anchor.as_deref())?,
    };
-   let source = String::from_utf8(fetch::get(&download)?).map_err(|_| {
-      Error::NotUtf8 {
-         url: download.clone(),
-      }
-   })?;
-   add(name, source)
+   let bytes = fetch::get(&download)?;
+   add(name, bytes, &download)
 }
 
 /// Installs a bundle the user picked from the device, named by its file name.
@@ -569,23 +634,30 @@ pub fn install_file(file: &str, bytes: Vec<u8>) -> Result<installer::Installed, 
          other => other,
       }
    })?;
-   let source = String::from_utf8(bytes).map_err(|_| {
-      Error::NotUtf8 {
-         url: file.to_owned(),
-      }
-   })?;
-   add(name, source)
+   add(name, bytes, file)
 }
 
-fn add(name: String, source: String) -> Result<installer::Installed, Error> {
+/// Saves `bytes` from `origin` as plugin `name`, a wasm component by its magic
+/// bytes or else JS source.
+fn add(name: String, bytes: Vec<u8>, origin: &str) -> Result<installer::Installed, Error> {
+   let previous = plugins().into_iter().find(|plugin| plugin.name == name);
+   if bytes.starts_with(WASM_MAGIC) {
+      #[cfg(target_os = "ios")]
+      return Err(Error::WasmOnIos { name });
+      #[cfg(not(target_os = "ios"))]
+      {
+         let replaced = installer::Replaced::of(previous.as_ref(), wasm::version_of(&bytes));
+         save_wasm(&name, bytes)?;
+         return Ok(installer::Installed { name, replaced });
+      }
+   }
+   let source = String::from_utf8(bytes).map_err(|_| {
+      Error::NotUtf8 {
+         url: origin.to_owned(),
+      }
+   })?;
    installer::check(&name, &source)?;
-   let previous = engine().and_then(|engine| {
-      engine
-         .plugins()
-         .into_iter()
-         .find(|plugin| plugin.name == name)
-   });
-   let replaced = installer::Replaced::of(previous.as_ref(), &source);
+   let replaced = installer::Replaced::of(previous.as_ref(), Header::from(source.as_str()).version);
    save_source(&name, source)?;
    Ok(installer::Installed { name, replaced })
 }
@@ -601,7 +673,13 @@ pub fn save_wasm(name: &str, bytes: Vec<u8>) -> Result<(), Error> {
    let pending = dir.join(format!(".{name}.pending"));
    std::fs::create_dir_all(&dir).map_err(io_error(&dir))?;
    atomic_file::replace(&pending, &bytes).map_err(io_error(&pending))?;
-   if let Err(err) = host.load(name, bytes, wasm::choices(&state.choices_path(), name)) {
+   let choices = wasm::choices(&state.choices_path(), name);
+   // Unloading the JS copy forgets every hook registered under its name, so
+   // it goes before the component's `init` registers its own.
+   if let Some(mut engine) = engine() {
+      engine.hand_over(name);
+   }
+   if let Err(err) = host.load(name, bytes, choices) {
       let _ = std::fs::remove_file(&pending);
       return Err(Error::Wasm(err));
    }
@@ -609,9 +687,6 @@ pub fn save_wasm(name: &str, bytes: Vec<u8>) -> Result<(), Error> {
    let js = dir.join(format!("{name}.js"));
    if js.exists() {
       std::fs::remove_file(&js).map_err(io_error(&js))?;
-   }
-   if let Some(mut engine) = engine() {
-      engine.uninstall(name);
    }
    update::discard_staged(&state.home, name)
 }
@@ -654,6 +729,16 @@ pub fn source(name: &str) -> Option<String> {
 #[must_use]
 pub fn bundled_source(name: &str) -> Option<String> {
    engine()?.bundled(name)
+}
+
+/// The bundled copy of plugin `name`, JS or a component.
+#[must_use]
+pub fn bundled(name: &str) -> Option<Code> {
+   #[cfg(not(target_os = "ios"))]
+   if let Some(bytes) = wasm::host().and_then(|host| host.bundled(name)) {
+      return Some(Code::Wasm(bytes.to_vec()));
+   }
+   bundled_source(name).map(Code::Js)
 }
 
 /// What an uninstall left in the plugin's place.
@@ -773,11 +858,28 @@ pub fn start_hooked(
 
    let first_run = !state.choices_path().exists();
    platform.before_plugins(&state.home);
+   let (mut js, mut components) = (Vec::new(), BTreeMap::new());
+   for Plugin { name, code } in bundled {
+      match code {
+         Code::Js(source) => js.push((name, source)),
+         Code::Wasm(bytes) => {
+            components.insert(name, bytes);
+         },
+      }
+   }
+   #[cfg(target_os = "ios")]
+   if !components.is_empty() {
+      log::warn!("skipping bundled wasm plugins, iOS does not run them yet");
+      components.clear();
+   }
+   js.retain(|(name, _)| !components.contains_key(name));
    #[allow(unused_mut, reason = "iOS has no wasm plugins to add")]
-   let mut plugins = js::load_plugins(state, bundled)?;
+   let mut plugins = js::load_plugins(state, js)?;
    #[cfg(not(target_os = "ios"))]
    match wasm::start(&state.home) {
-      Ok(host) => plugins.extend(host.load_installed(&state.plugins_dir(), &state.choices_path())),
+      Ok(host) => {
+         plugins.extend(host.load_installed(&state.plugins_dir(), &state.choices_path(), components));
+      },
       Err(err) => log::error!("wasm plugins are off: {err}"),
    }
    platform.started(first_run, &plugins);

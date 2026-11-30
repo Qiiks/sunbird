@@ -69,7 +69,6 @@ use crate::{
    Chosen,
    Error,
    Header,
-   Plugin,
    PluginInfo,
    PluginState,
    STATE,
@@ -678,6 +677,13 @@ impl Engine {
       outcome
    }
 
+   /// Unloads `name` for its wasm build, which keeps its settings and replaces
+   /// a bundled copy too.
+   pub fn hand_over(&mut self, name: &str) {
+      self.unload(name);
+      self.plugins.remove(name);
+   }
+
    pub fn reload(&mut self, name: &str) {
       if self
          .plugins
@@ -1063,7 +1069,10 @@ fn installed(dir: &std::path::Path) -> Result<Vec<(String, String)>, Error> {
    clippy::significant_drop_tightening,
    reason = "plugins load under one engine lock so no gateway event sees a half-loaded set"
 )]
-pub fn load_plugins(state: &'static State, bundled: Vec<Plugin>) -> Result<Vec<String>, Error> {
+pub fn load_plugins(
+   state: &'static State,
+   bundled: Vec<(String, String)>,
+) -> Result<Vec<String>, Error> {
    let choices_path = state.choices_path();
    let choices = match fs::read(&choices_path) {
       Ok(bytes) => {
@@ -1083,9 +1092,7 @@ pub fn load_plugins(state: &'static State, bundled: Vec<Plugin>) -> Result<Vec<S
 
    let mut plugins = bundled
       .into_iter()
-      .map(|plugin| {
-         (plugin.name, Loaded::new(plugin.source, Origin::Bundled))
-      })
+      .map(|(name, source)| (name, Loaded::new(source, Origin::Bundled)))
       .collect::<BTreeMap<String, Loaded>>();
    for (name, source) in installed(&state.plugins_dir())? {
       match plugins.get_mut(&name) {

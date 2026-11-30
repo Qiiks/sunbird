@@ -887,7 +887,7 @@ fn update_state() -> Reply {
 /// Installs a JS bundle, or a wasm component by its magic bytes.
 fn install(name: &str, body: &[u8]) -> Reply {
    #[cfg(not(target_os = "ios"))]
-   let saved = if body.starts_with(b"\0asm") {
+   let saved = if body.starts_with(crate::WASM_MAGIC) {
       crate::save_wasm(name, body.to_vec())
    } else {
       save_js(name, body)
