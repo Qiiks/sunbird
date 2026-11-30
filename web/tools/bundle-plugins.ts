@@ -72,7 +72,8 @@ if (crates.length > 0) {
   const pack = process.env.PLUGIN_PACK
     ? [process.env.PLUGIN_PACK]
     : ['cargo', 'run', '--quiet', '--release', '--manifest-path', `${root}Cargo.toml`, '-p', 'plugin-pack', '--'];
-  const r = spawnSync(pack[0], [...pack.slice(1), ...crates.map((name) => `${root}plugins/${name}`), '--out', out],
+  // Dev bundles keep panic messages and function names.
+  const r = spawnSync(pack[0], [...pack.slice(1), ...(dev ? ['--dev'] : []), ...crates.map((name) => `${root}plugins/${name}`), '--out', out],
     { stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8' });
   if (r.status !== 0) process.exit(r.status ?? 1);
   for (const line of r.stdout.split('\n').filter(Boolean)) {
