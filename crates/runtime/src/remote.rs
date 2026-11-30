@@ -886,14 +886,11 @@ fn update_state() -> Reply {
 
 /// Installs a JS bundle, or a wasm component by its magic bytes.
 fn install(name: &str, body: &[u8]) -> Reply {
-   #[cfg(not(target_os = "ios"))]
    let saved = if body.starts_with(crate::WASM_MAGIC) {
       crate::save_wasm(name, body.to_vec())
    } else {
       save_js(name, body)
    };
-   #[cfg(target_os = "ios")]
-   let saved = save_js(name, body);
    match saved {
       Ok(()) => {
          crate::refresh_settings();
@@ -902,7 +899,6 @@ fn install(name: &str, body: &[u8]) -> Reply {
       Err(message @ crate::Error::PluginStart { .. }) => {
          err("422 Unprocessable Entity", &message.to_string())
       },
-      #[cfg(not(target_os = "ios"))]
       Err(message @ crate::Error::Wasm(_)) => err("422 Unprocessable Entity", &message.to_string()),
       Err(crate::Error::NotUtf8 { .. }) => err("400 Bad Request", "plugin source must be UTF-8"),
       Err(message) => err("500 Internal Server Error", &message.to_string()),

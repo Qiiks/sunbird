@@ -221,10 +221,9 @@ pub fn install_listed(name: &str) -> Result<crate::installer::Installed, crate::
    if let Some(version) = found().and_then(|update| update.loader) {
       return Err(crate::Error::LoaderOutdated { version });
    }
-   let wasm = RUNS_WASM
-      && matches!(catalog(), Catalog::Loaded(listed) if listed
-         .iter()
-         .any(|plugin| plugin.name == name && plugin.format == Format::Wasm));
+   let wasm = matches!(catalog(), Catalog::Loaded(listed) if listed
+      .iter()
+      .any(|plugin| plugin.name == name && plugin.format == Format::Wasm));
    let extension = if wasm { "wasm" } else { "js" };
    crate::install(&format!("{ASSETS}plugins/{name}.{extension}"))
 }
@@ -256,7 +255,7 @@ fn query() -> Result<Option<Update>, String> {
       crate::plugins()
    };
    for plugin in running {
-      let component = site.wasm_plugins.get(&plugin.name).filter(|_| RUNS_WASM);
+      let component = site.wasm_plugins.get(&plugin.name);
       // A site that lists only the JS build predates the component, so a
       // running component never goes back to it.
       if component.is_none() && crate::runs_wasm(&plugin.name) {
@@ -557,9 +556,6 @@ fn restore_permissions(update: &Update) -> Vec<String> {
    restored
 }
 
-/// Whether this platform runs wasm plugins, so takes the site's components.
-const RUNS_WASM: bool = cfg!(not(target_os = "ios"));
-
 /// A plugin as the site ships it.
 enum Fetched {
    Js(String),
@@ -603,18 +599,7 @@ fn vet(name: &str, fetched: &Fetched) -> Result<(), String> {
 }
 
 fn save_component(name: &str, bytes: Vec<u8>) -> Result<(), String> {
-   #[cfg(not(target_os = "ios"))]
-   return crate::save_wasm(name, bytes).map_err(|err| err.to_string());
-   #[cfg(target_os = "ios")]
-   {
-      let _ = bytes;
-      Err(
-         crate::Error::WasmOnIos {
-            name: name.to_owned(),
-         }
-         .to_string(),
-      )
-   }
+   crate::save_wasm(name, bytes).map_err(|err| err.to_string())
 }
 
 /// Refuses an update that declares more than the running copy and the

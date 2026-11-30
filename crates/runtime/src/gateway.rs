@@ -439,7 +439,6 @@ fn before_all(state: &State, id: EventId, name: &str, data: &str) -> Before {
    wasm_before(id, name, data, js)
 }
 
-#[cfg(not(target_os = "ios"))]
 fn wasm_before(id: EventId, name: &str, data: &str, js: Before) -> Before {
    let mut json = match js {
       Before::Drop => return Before::Drop,
@@ -458,14 +457,9 @@ fn wasm_before(id: EventId, name: &str, data: &str, js: Before) -> Before {
    }
 }
 
-#[cfg(target_os = "ios")]
-fn wasm_before(_id: EventId, _name: &str, _data: &str, js: Before) -> Before {
-   js
-}
 
 fn after_all(state: &State, id: EventId, name: &str, data: &str, ok: bool) {
    run_js(state, |engine| engine.after(id, name, data, ok));
-   #[cfg(not(target_os = "ios"))]
    {
       IN_JS.set(true);
       crate::wasm::imports::after(id, name, data);

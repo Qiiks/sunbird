@@ -706,7 +706,6 @@ impl Engine {
             disabled.insert(name.clone());
          }
       }
-      #[cfg(not(target_os = "ios"))]
       let wasm = crate::wasm::host().map(|host| {
          let (on, off) = host.toggled();
          enabled.extend(on);
@@ -719,7 +718,6 @@ impl Engine {
          let chosen = registry.as_ref().map(|registry| registry.chosen.borrow());
          let empty = BTreeMap::new();
          let js = chosen.as_deref().unwrap_or(&empty);
-         #[cfg(not(target_os = "ios"))]
          let settings = match wasm {
             Some(wasm) if !wasm.is_empty() => {
                let mut merged = js.clone();
@@ -728,8 +726,6 @@ impl Engine {
             },
             _ => Cow::Borrowed(js),
          };
-         #[cfg(target_os = "ios")]
-         let settings = Cow::Borrowed(js);
          serde_json::to_vec(&Choices {
             disabled,
             enabled,

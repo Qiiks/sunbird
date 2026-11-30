@@ -274,8 +274,18 @@ pub fn start(home: &Path) -> Result<&'static Host, WasmError> {
       .epoch_interruption(true)
       .max_wasm_stack(256 << 10)
       .memory_reservation(128 << 20);
-   if cfg!(target_pointer_width = "32") {
-      config.target("pulley32").map_err(|err| {
+   // iOS forbids writable executable pages, so it runs Pulley bytecode
+   // there, without the signal handlers native code traps through.
+   let pulley = if cfg!(target_pointer_width = "32") {
+      Some("pulley32")
+   } else if cfg!(target_os = "ios") {
+      config.signals_based_traps(false);
+      Some("pulley64")
+   } else {
+      None
+   };
+   if let Some(pulley) = pulley {
+      config.target(pulley).map_err(|err| {
          WasmError::Start {
             name:    "engine".to_owned(),
             message: err.to_string(),
