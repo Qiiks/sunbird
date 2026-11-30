@@ -7,6 +7,7 @@ members  = [
   "dearrow",
   "desktop-themes",
   "disable-call-idle",
+  "example",
   "fix-embeds",
   "font-changer",
   "global-badges",
