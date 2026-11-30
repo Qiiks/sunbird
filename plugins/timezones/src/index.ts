@@ -25,25 +25,30 @@ for (const chunk of ZONES.split("|")) {
   if (list.length) zones.set(chunk.slice(0, split), list);
 }
 
-const settings = phoenix.settings.define({
-  zone: {
-    type: "text",
-    title: "Your timezone",
-    description: "IANA name, like Europe/London or Asia/Kolkata. Shown on your profile and next to your messages",
-    default: "",
-  },
-});
-
 const STORED = "zone:";
 
 const storedZone = (userId: string) => phoenix.storage.get<string>(STORED + userId) || undefined;
 const resolve = (zone: string) => (zones.has(zone) ? zone : ALIASES[zone]);
 
-function zoneOf(userId: string | null | undefined, currentUserId: string | null | undefined) {
+/// The id of the signed-in user, from the command context or the store's `me`
+/// row when the host leaves it null.
+async function signedIn(ctx: Phoenix.UiContext) {
+  if (ctx.currentUserId) return ctx.currentUserId;
+  const rows = await phoenix.stores
+    .sql<{ v: string }>("SELECT CAST(v AS TEXT) AS v FROM meta WHERE k = 'me' LIMIT 1")
+    .catch(() => []);
+  try {
+    const me = JSON.parse(rows[0]?.v ?? "null") as { id?: string | number } | null;
+    return me?.id === undefined ? undefined : String(me.id);
+  } catch {
+    return undefined;
+  }
+}
+
+function zoneOf(userId: string | null | undefined) {
   if (!userId) return undefined;
   const stored = storedZone(userId);
-  const typed = stored ?? (userId === currentUserId ? settings.zone.trim() : "");
-  return typed ? resolve(typed) : undefined;
+  return stored ? resolve(stored) : undefined;
 }
 
 function clock(zone: string | undefined, at = Date.now()) {
@@ -64,24 +69,28 @@ function clock(zone: string | undefined, at = Date.now()) {
   return `${hh}:${mm} ${list[low].abbr}`;
 }
 
-function line(userId: string | null | undefined, currentUserId: string | null | undefined) {
-  const zone = zoneOf(userId, currentUserId);
+function line(userId: string | null | undefined) {
+  const zone = zoneOf(userId);
   const time = clock(zone);
   return time ? `${time} (${zone})` : undefined;
 }
 
-phoenix.ui.addProfileSection({
-  title: "Local time",
-  render(ctx) {
-    const text = line(ctx.userId, ctx.currentUserId);
-    return text ? { text } : "";
-  },
-});
+// Desktop has no profile sections (`addProfileSection` is a no-op there), so
+// the header accessory is the desktop surface.
+if (phoenix.platform === "android" || phoenix.platform === "ios") {
+  phoenix.ui.addProfileSection({
+    title: "Local time",
+    render(ctx) {
+      const text = line(ctx.userId);
+      return text ? { text } : "";
+    },
+  });
+}
 
 phoenix.ui.addMessageAccessory({
   placement: "header",
   render(ctx) {
-    const text = line(ctx.message?.author?.id, ctx.currentUserId);
+    const text = line(ctx.message?.author?.id);
     return text ? { text } : null;
   },
 });
@@ -90,11 +99,11 @@ phoenix.commands.register({
   name: "timezone",
   description: "Set a timezone: /timezone Europe/London, or /timezone <user id> Europe/London",
   icon: "res://ic_mana_paper_clock",
-  execute(args, ctx) {
+  async execute(args, ctx) {
     const parts = args.trim().split(/\s+/).filter(Boolean);
-    const mine = ctx.currentUserId;
+    const mine = await signedIn(ctx);
     if (parts.length === 0) {
-      const zone = mine ? (storedZone(mine) ?? settings.zone.trim()) : settings.zone.trim();
+      const zone = zoneOf(mine);
       phoenix.ui.toast(
         zone ? `Your timezone is ${zone} (${clock(zone) ?? "no table data"})` : "No timezone set",
       );
