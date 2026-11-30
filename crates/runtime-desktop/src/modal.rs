@@ -3124,9 +3124,22 @@ impl Tree<'_> {
             });
             Some(self.children(column, node))
          },
-         PageKind::Scroll { columns, .. } => {
+         PageKind::Scroll {
+            max_height,
+            columns,
+         } => {
             let mut scroll = gpui::v_stack(8.0)?;
-            gpui::style_div(&mut scroll, |s| s.length(s.at.size[0], W_FULL));
+            gpui::style_div(&mut scroll, |s| {
+               s.length(s.at.size[0], W_FULL);
+               if let Some(height) = max_height {
+                  let height = f32::from(u16::try_from(*height).unwrap_or(u16::MAX));
+                  s.length(s.at.max_size[1], gpui_px(height));
+                  s.set(s.at.overflow_y, OVERFLOW_SCROLL);
+               }
+            });
+            if max_height.is_some() {
+               scroll = div_with_id(self.msym, scroll, &self.id(node));
+            }
             if *columns <= 1 {
                return Some(self.children(scroll, node));
             }
