@@ -44,10 +44,7 @@ use crate::{
    Setting,
    Tweak,
    UiRefusal,
-   discord::{
-      RequestAction,
-      RequestFilter,
-   },
+   discord::RequestAction,
    gateway::Owner,
    permissions::Links,
    wasm::{
@@ -82,6 +79,7 @@ use crate::{
             ui,
          },
       },
+      endpoint,
       entities::{
          self,
          Body,
@@ -536,13 +534,10 @@ impl gateway::HostPayload for Guest {
    }
 
    fn channels(&mut self, payload: Resource<Payload>) -> Vec<Resource<Entity>> {
-      let channels = self
-         .table
-         .get(&payload)
-         .map_or_else(
-            |_| Vec::new(),
-            |payload| entities::channels(&payload.lease.root(), &payload.name),
-         );
+      let channels = self.table.get(&payload).map_or_else(
+         |_| Vec::new(),
+         |payload| entities::channels(&payload.lease.root(), &payload.name),
+      );
       self.give(channels)
    }
 
@@ -794,10 +789,11 @@ fn private(path: &str) -> bool {
 }
 
 struct Watch {
-   id:     u64,
-   plugin: String,
-   tag:    u32,
-   writes: bool,
+   id:       u64,
+   plugin:   String,
+   tag:      u32,
+   writes:   bool,
+   endpoint: discord::Endpoint,
 }
 
 static WATCHES: Mutex<Vec<Watch>> = Mutex::new(Vec::new());
@@ -815,15 +811,6 @@ impl Drop for Interceptor {
       } else {
          crate::discord::remove_response_hook(self.id);
       }
-   }
-}
-
-fn filter_of(route: &discord::Route) -> RequestFilter {
-   RequestFilter {
-      method:        route.method.map(|method| method_name(method).to_owned()),
-      path_prefix:   route.prefix.clone(),
-      path_suffix:   route.suffix.clone(),
-      path_includes: route.contains.clone(),
    }
 }
 
@@ -852,12 +839,12 @@ impl Guest {
    fn watch(
       &mut self,
       tag: u32,
-      route: &discord::Route,
+      route: discord::Route,
       requests: bool,
       writes: bool,
    ) -> Resource<Interceptor> {
       let id = next_id();
-      let filter = filter_of(route);
+      let filter = endpoint::filter(route.method.map(method_name), &route.endpoint);
       let permissions = Arc::clone(&self.plugin.permissions);
       if requests {
          crate::discord::add_request_hook(id, self.plugin.name.clone(), filter, permissions);
@@ -869,6 +856,7 @@ impl Guest {
          plugin: self.plugin.name.clone(),
          tag,
          writes,
+         endpoint: route.endpoint,
       });
       self
          .table
@@ -879,7 +867,7 @@ impl Guest {
 
 impl discord::Host for Guest {
    fn observe(&mut self, tag: u32, route: discord::Route) -> Resource<Interceptor> {
-      self.watch(tag, &route, false, false)
+      self.watch(tag, route, false, false)
    }
 }
 
@@ -892,11 +880,11 @@ impl discord::HostInterceptor for Guest {
 
 impl discord_write::Host for Guest {
    fn intercept_requests(&mut self, tag: u32, route: discord::Route) -> Resource<Interceptor> {
-      self.watch(tag, &route, true, true)
+      self.watch(tag, route, true, true)
    }
 
    fn intercept_responses(&mut self, tag: u32, route: discord::Route) -> Resource<Interceptor> {
-      self.watch(tag, &route, false, true)
+      self.watch(tag, route, false, true)
    }
 }
 
@@ -1035,7 +1023,9 @@ pub fn intercept_request(matched: &[u64], method: &str, path: &str, body: &[u8])
    };
    let watches = lock(&WATCHES)
       .iter()
-      .filter(|watch| matched.contains(&watch.id) && watch.writes)
+      .filter(|watch| {
+         matched.contains(&watch.id) && watch.writes && endpoint::is(&watch.endpoint, path)
+      })
       .map(|watch| (watch.plugin.clone(), watch.tag))
       .collect::<Vec<_>>();
    let mut current = body.to_vec();
@@ -1044,10 +1034,7 @@ pub fn intercept_request(matched: &[u64], method: &str, path: &str, body: &[u8])
       let Some(plugin) = host.plugin(&plugin_name) else {
          continue;
       };
-      let request = discord::Request {
-         method: method_enum,
-         path:   path.to_owned(),
-      };
+      let request = endpoint::request(method_enum, path);
       let (lease, body) = body_of(&current, true);
       let verdict = host.blocking(&plugin, async |accessor, exports| {
          let Some(handler) = exports.discord_write.as_ref() else {
@@ -1108,7 +1095,7 @@ pub fn intercept_response(
    }
    let watches = lock(&WATCHES)
       .iter()
-      .filter(|watch| matched.contains(&watch.id))
+      .filter(|watch| matched.contains(&watch.id) && endpoint::is(&watch.endpoint, path))
       .map(|watch| (watch.plugin.clone(), watch.tag, watch.writes))
       .collect::<Vec<_>>();
    let (mut status, mut body) = (status, body);
@@ -1116,10 +1103,7 @@ pub fn intercept_response(
       let Some(plugin) = host.plugin(&plugin_name) else {
          continue;
       };
-      let request = discord::Request {
-         method: method_enum,
-         path:   path.to_owned(),
-      };
+      let request = endpoint::request(method_enum, path);
       let code = u16::try_from(status).unwrap_or(0);
       let (lease, view) = body_of(&body, writes);
       let held = lease.clone();

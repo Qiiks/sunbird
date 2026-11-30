@@ -237,14 +237,12 @@ impl Entity {
                )
             },
             Json::Object(object) if object.get("messages").is_some_and(Json::is_array) => {
-               Shape::Search(
-                  object["messages"].as_array().map_or_else(Vec::new, |list| {
-                     list
-                        .iter()
-                        .map(|item| item.as_array().map(Vec::len))
-                        .collect()
-                  }),
-               )
+               Shape::Search(object["messages"].as_array().map_or_else(Vec::new, |list| {
+                  list
+                     .iter()
+                     .map(|item| item.as_array().map(Vec::len))
+                     .collect()
+               }))
             },
             Json::Object(object) if object.get("items").is_some_and(Json::is_array) => Shape::Pins,
             Json::Object(_) => Shape::One,

@@ -2,12 +2,54 @@ package sunbird:plugin@0.1.0;
 
 /// Needs the `discord-read` grant. Requests go out as the user, through the client's own session.
 interface discord {
+   use types.{snowflake};
+
    enum method { get, post, put, patch, delete }
+
+   /// A path the typed endpoints miss: it starts with `prefix` and, when set, ends with `suffix`,
+   /// both before any query.
+   record pattern {
+      prefix: string,
+      suffix: option<string>,
+   }
+
+   /// The API endpoints a route can name. The host matches the path and parses its ids.
+   variant endpoint {
+      /// `/channels/{channel}/messages`
+      messages,
+      /// `/channels/{channel}/messages/{message}`
+      message,
+      /// `/channels/{channel}/messages/search` and `/guilds/{guild}/messages/search`
+      search,
+      /// `/channels/{channel}/pins` and `/channels/{channel}/messages/pins`
+      pins,
+      /// `/channels/{channel}/attachments`
+      attachments,
+      /// `/channels/{channel}/typing`
+      typing,
+      /// `/users/{user}/profile`
+      profile,
+      /// `/users/{user}/badges`
+      badges,
+      /// `/users/@me/relationships`
+      relationships,
+      /// Any other path. Requests to it carry no parsed ids.
+      path(pattern),
+   }
 
    record request {
       method: method,
-      /// Relative to the API base, like `/users/@me`.
+      /// Relative to the API base, with its query, like `/channels/1/messages?limit=50`.
       path: string,
+      /// The typed endpoint the path is, never `path`.
+      endpoint: option<endpoint>,
+      channel: option<snowflake>,
+      guild: option<snowflake>,
+      message: option<snowflake>,
+      /// `@me` is the signed-in user's id.
+      user: option<snowflake>,
+      /// Decoded query pairs, in order.
+      query: list<tuple<string, string>>,
    }
 
    record response {
@@ -24,9 +66,7 @@ interface discord {
 
    record route {
       method: option<method>,
-      prefix: option<string>,
-      suffix: option<string>,
-      contains: option<string>,
+      endpoint: endpoint,
    }
 
    /// Dropping it stops the calls. No interceptor sees `/auth/*` or `/oauth2/*`, whose bodies carry
