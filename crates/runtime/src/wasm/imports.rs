@@ -226,7 +226,7 @@ pub fn value_of(chosen: &Chosen) -> settings::Value {
 pub fn setting_of(spec: &settings::Spec, chosen: Option<&Chosen>) -> Setting {
    let control = match (&spec.kind, chosen) {
       (settings::Kind::Switch(_), Some(Chosen::Switch(on))) => Control::Switch(*on),
-      (settings::Kind::Switch(default), _) => Control::Switch(*default),
+      (settings::Kind::Switch(switch), _) => Control::Switch(switch.default),
       (settings::Kind::Text(_) | settings::Kind::Multiline(_), Some(Chosen::Text(text))) => {
          Control::Text(text.clone())
       },
@@ -274,6 +274,7 @@ pub fn setting_of(spec: &settings::Spec, chosen: Option<&Chosen>) -> Setting {
 impl settings::Host for Guest {
    fn define(&mut self, specs: Vec<settings::Spec>) {
       *lock(&self.plugin.specs) = specs;
+      self.sync_holds();
       crate::refresh_settings();
    }
 
@@ -1305,31 +1306,30 @@ impl Drop for Held {
 
 impl tweaks::Host for Guest {
    fn take(&mut self, tweak: tweaks::Tweak) -> Result<Resource<Held>, ui::UiError> {
-      let tweak = match tweak {
-         tweaks::Tweak::HideFriendRequestCount => Tweak::HideFriendRequestCount,
-         tweaks::Tweak::HideMessageRequestCount => Tweak::HideMessageRequestCount,
-         tweaks::Tweak::KeepDmCalls => Tweak::KeepDmCalls,
-         tweaks::Tweak::NoAfkMove => Tweak::NoAfkMove,
-         tweaks::Tweak::SaveAvatars => Tweak::SaveAvatars,
-         tweaks::Tweak::CollapseChannels => Tweak::CollapseChannels,
-         tweaks::Tweak::StayAfterForward => Tweak::StayAfterForward,
-         tweaks::Tweak::NoHaptics => Tweak::NoHaptics,
-         tweaks::Tweak::SpotifyKeepPlayingInVoice => Tweak::SpotifyKeepPlayingInVoice,
-         tweaks::Tweak::SpotifyKeepActivityWhenIdle => Tweak::SpotifyKeepActivityWhenIdle,
-      };
-      let holding = crate::platform()
-         .ok_or(ui::UiError::NotOnThisPlatform)?
-         .take(&self.plugin.name, tweak)
-         .map_err(refusal)?;
+      let holding = self.hold(&settings::Hold::Tweak(tweak))?;
       Ok(self.held(holding))
    }
 
    fn hide(&mut self, id: String) -> Result<Resource<Held>, ui::UiError> {
-      let holding = crate::platform()
-         .ok_or(ui::UiError::NotOnThisPlatform)?
-         .hide(&self.plugin.name, &id)
-         .map_err(refusal)?;
+      let holding = self.hold(&settings::Hold::Hide(id))?;
       Ok(self.held(holding))
+   }
+}
+
+impl From<tweaks::Tweak> for Tweak {
+   fn from(tweak: tweaks::Tweak) -> Self {
+      match tweak {
+         tweaks::Tweak::HideFriendRequestCount => Self::HideFriendRequestCount,
+         tweaks::Tweak::HideMessageRequestCount => Self::HideMessageRequestCount,
+         tweaks::Tweak::KeepDmCalls => Self::KeepDmCalls,
+         tweaks::Tweak::NoAfkMove => Self::NoAfkMove,
+         tweaks::Tweak::SaveAvatars => Self::SaveAvatars,
+         tweaks::Tweak::CollapseChannels => Self::CollapseChannels,
+         tweaks::Tweak::StayAfterForward => Self::StayAfterForward,
+         tweaks::Tweak::NoHaptics => Self::NoHaptics,
+         tweaks::Tweak::SpotifyKeepPlayingInVoice => Self::SpotifyKeepPlayingInVoice,
+         tweaks::Tweak::SpotifyKeepActivityWhenIdle => Self::SpotifyKeepActivityWhenIdle,
+      }
    }
 }
 
@@ -1341,6 +1341,48 @@ impl tweaks::HostHeld for Guest {
 }
 
 impl Guest {
+   fn hold(&self, hold: &settings::Hold) -> Result<Holding, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      match hold {
+         settings::Hold::Tweak(tweak) => platform.take(&self.plugin.name, (*tweak).into()),
+         settings::Hold::Hide(id) => platform.hide(&self.plugin.name, id),
+      }
+      .map_err(refusal)
+   }
+
+   /// Takes what each switch that is on holds, and lets go of the rest.
+   pub(crate) fn sync_holds(&mut self) {
+      let wanted = {
+         let chosen = lock(&self.plugin.chosen);
+         lock(&self.plugin.specs)
+            .iter()
+            .filter_map(|spec| {
+               let settings::Kind::Switch(switch) = &spec.kind else {
+                  return None;
+               };
+               let hold = switch.holds.clone()?;
+               let on = matches!(
+                  setting_of(spec, chosen.get(&spec.key)).control,
+                  Control::Switch(true)
+               );
+               on.then(|| (spec.key.clone(), hold))
+            })
+            .collect::<BTreeMap<_, _>>()
+      };
+      self.holds.retain(|key, _| wanted.contains_key(key));
+      for (key, hold) in wanted {
+         if self.holds.contains_key(&key) {
+            continue;
+         }
+         match self.hold(&hold) {
+            Ok(holding) => {
+               self.holds.insert(key, Held(holding));
+            },
+            Err(err) => log::warn!("[{}] {key} holds nothing: {err:?}", self.plugin.name),
+         }
+      }
+   }
+
    fn held(&mut self, holding: Holding) -> Resource<Held> {
       self
          .table

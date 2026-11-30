@@ -150,6 +150,8 @@ const GRANTED: [(&str, Option<Permission>); 19] = [
 pub struct Guest {
    plugin: Arc<Shared>,
    table:  ResourceTable,
+   /// What each held switch holds, by setting key.
+   holds:  BTreeMap<String, imports::Held>,
 }
 
 /// A plugin's state that outlives its store across restarts.
@@ -455,6 +457,7 @@ impl Host {
       let guest = Guest {
          plugin: Arc::clone(&plugin.shared),
          table:  ResourceTable::new(),
+         holds:  BTreeMap::new(),
       };
       let mut store = Store::new(&self.engine, guest);
       store.epoch_deadline_async_yield_and_update(u64::MAX / 2);
@@ -764,6 +767,7 @@ impl Host {
       let key = key.to_owned();
       plugin.run(Box::new(move |accessor, instance| {
          Box::pin(async move {
+            accessor.with(|mut access| access.get().sync_holds());
             match instance.settings.as_ref() {
                Some(handler) => {
                   handler

@@ -53,6 +53,8 @@ struct Setting {
    default:     Option<Expr>,
    multiline:   bool,
    secret:      bool,
+   /// What the switch holds while on: a `Tweak` variant or a view id to hide.
+   holds:       Option<TokenStream>,
 }
 
 impl Setting {
@@ -76,10 +78,16 @@ impl Setting {
                setting.multiline = true;
             } else if meta.path.is_ident("secret") {
                setting.secret = true;
+            } else if meta.path.is_ident("tweak") {
+               let tweak: syn::Ident = meta.value()?.parse()?;
+               setting.holds = Some(quote!(Tweak(crate::sunbird::plugin::tweaks::Tweak::#tweak)));
+            } else if meta.path.is_ident("hide") {
+               let id: LitStr = meta.value()?.parse()?;
+               setting.holds = Some(quote!(Hide(#id.to_owned())));
             } else {
-               return Err(
-                  meta.error("expected key, title, description, default, multiline or secret"),
-               );
+               return Err(meta.error(
+                  "expected key, title, description, default, multiline, secret, tweak or hide",
+               ));
             }
             Ok(())
          })?;
@@ -101,10 +109,23 @@ impl Setting {
          .description
          .map_or_else(|| quote!(None), |text| quote!(Some(#text.to_owned())));
       let field_ty = &field.ty;
-      let (kind, load) = match Shape::of(field_ty) {
+      let shape = Shape::of(field_ty);
+      if self.holds.is_some() && !matches!(shape, Shape::Switch) {
+         return Err(syn::Error::new(
+            field.span(),
+            "only a bool setting holds a tweak",
+         ));
+      }
+      let (kind, load) = match shape {
          Shape::Switch => {
+            let holds = self
+               .holds
+               .map_or_else(|| quote!(None), |hold| quote!(Some(#settings::Hold::#hold)));
             (
-               quote!(#settings::Kind::Switch(#default)),
+               quote!(#settings::Kind::Switch(#settings::SwitchSpec {
+                  default: #default,
+                  holds:   #holds,
+               })),
                quote!(match #settings::get(#key) {
                   #settings::Value::Switch(on) => on,
                   _ => #default,
