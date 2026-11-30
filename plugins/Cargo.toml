@@ -1,5 +1,27 @@
 [workspace]
-members  = [ "clear-urls", "silent-typing" ]
+members  = [
+  "anonymise-file-names",
+  "blur-nsfw",
+  "clear-urls",
+  "dearrow",
+  "disable-call-idle",
+  "fix-embeds",
+  "global-badges",
+  "hide-composer-buttons",
+  "message-latency",
+  "no-blocked-messages",
+  "no-haptics",
+  "no-pending-count",
+  "no-profile-themes",
+  "no-reply-mention",
+  "send-and-forget",
+  "silent-message-toggle",
+  "silent-typing",
+  "spoiler-mode",
+  "spotify-tweaks",
+  "text-replace",
+  "view-icons",
+]
 resolver = "3"
 
 [workspace.package]
@@ -7,6 +29,9 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+regex-lite  = "0.1"
+serde       = { default-features = false, features = [ "alloc", "derive" ], version = "1" }
+serde_json  = { default-features = false, features = [ "alloc" ], version = "1" }
 sunbird-sdk = { path = "../crates/sdk" }
 wit-bindgen = "0.63"
 

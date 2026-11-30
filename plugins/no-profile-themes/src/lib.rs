@@ -1,0 +1,194 @@
+use std::cell::RefCell;
+
+use exports::sunbird::plugin::rewrite_handler;
+use serde_json::Value as Json;
+use sunbird::plugin::{
+   discord::{
+      Interceptor,
+      Method,
+      Response,
+      Route,
+   },
+   discord_write::intercept_responses,
+   gateway::{
+      Filter,
+      Payload,
+      Subscription,
+      subscribe_raw,
+   },
+   host::current_user,
+   rewrite::{
+      intercept_raw,
+      set_raw_json,
+   },
+   settings::{
+      self,
+      Kind,
+      Spec,
+      Value,
+   },
+};
+
+sunbird_sdk::plugin! {
+   plugin: NoProfileThemes,
+   grants: [rewrite, discord_write],
+   description: "Strips profile themes, effects, avatar decorations, and name styles",
+   version: "0.3.0",
+   author: "amaanq",
+}
+
+const THEMING: [&str; 5] = [
+   "avatar_decoration_data",
+   "collectibles",
+   "display_name_styles",
+   "theme_colors",
+   "profile_effect",
+];
+
+const EVENTS: [&str; 15] = [
+   "READY_SUPPLEMENTAL",
+   "INITIAL_GUILD",
+   "GUILD_CREATE",
+   "MESSAGE_CREATE",
+   "MESSAGE_UPDATE",
+   "GUILD_MEMBER_ADD",
+   "GUILD_MEMBER_UPDATE",
+   "GUILD_MEMBERS_CHUNK",
+   "GUILD_MEMBER_LIST_UPDATE",
+   "PRESENCE_UPDATE",
+   "PRESENCES_REPLACE",
+   "THREAD_MEMBERS_UPDATE",
+   "CHANNEL_CREATE",
+   "RELATIONSHIP_ADD",
+   "RELATIONSHIP_UPDATE",
+];
+
+thread_local! {
+   static SELF: RefCell<Option<u64>> = const { RefCell::new(None) };
+   static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
+   static INTERCEPTORS: RefCell<Vec<Interceptor>> = const { RefCell::new(Vec::new()) };
+}
+
+fn snowflake_str(value: &Json) -> Option<String> {
+   match value {
+      Json::String(text) => Some(text.clone()),
+      Json::Number(number) => Some(number.to_string()),
+      _ => None,
+   }
+}
+
+fn keep_own() -> bool {
+   matches!(settings::get("keepOwn"), Value::Switch(true))
+}
+
+fn strip(value: &mut Json, parent: Option<String>) {
+   match value {
+      Json::Array(items) => {
+         for item in items {
+            strip(item, parent.clone());
+         }
+      },
+      Json::Object(map) => {
+         let owner = map
+            .get("user")
+            .and_then(|user| user.get("id"))
+            .and_then(snowflake_str)
+            .or_else(|| map.get("id").and_then(snowflake_str))
+            .or(parent);
+         let keep = keep_own()
+            && owner.is_some()
+            && SELF.with(|self_id| self_id.borrow().map(|id| id.to_string())) == owner;
+         let keys = map.keys().cloned().collect::<Vec<_>>();
+         for key in keys {
+            if !keep && THEMING.contains(&key.as_str()) {
+               map.remove(&key);
+            }
+         }
+         let children = map.values_mut().collect::<Vec<_>>();
+         for child in children {
+            strip(child, owner.clone());
+         }
+      },
+      _ => {},
+   }
+}
+
+struct NoProfileThemes;
+
+impl Plugin for NoProfileThemes {
+   async fn init() -> Result<(), String> {
+      settings::define(&[Spec {
+         key:         "keepOwn".to_owned(),
+         title:       "Keep my own".to_owned(),
+         description: Some("Leave your own profile theming in place".to_owned()),
+         kind:        Kind::Switch(true),
+      }]);
+      SELF.set(current_user());
+      let all = Filter {
+         channel: None,
+         guild:   None,
+         author:  None,
+      };
+      let mut hooks = Vec::new();
+      for name in EVENTS {
+         let hook = intercept_raw(0, name, all.clone()).map_err(|err| format!("{err:?}"))?;
+         hooks.push(hook);
+      }
+      let read_self =
+         subscribe_raw(1, "READY_SUPPLEMENTAL", all).map_err(|err| format!("{err:?}"))?;
+      hooks.push(read_self);
+      HOOKS.set(hooks);
+      let mut interceptors = Vec::new();
+      interceptors.push(intercept_responses(2, &Route {
+         method:   Some(Method::Get),
+         prefix:   Some("/users/".to_owned()),
+         suffix:   Some("/profile".to_owned()),
+         contains: None,
+      }));
+      interceptors.push(intercept_responses(3, &Route {
+         method:   Some(Method::Get),
+         prefix:   Some("/channels/".to_owned()),
+         suffix:   Some("/messages".to_owned()),
+         contains: None,
+      }));
+      INTERCEPTORS.set(interceptors);
+      Ok(())
+   }
+
+   fn rewrite(_tag: u32, payload: &Payload) -> rewrite_handler::Verdict {
+      let raw = payload.raw_json();
+      let Ok(mut json) = serde_json::from_str::<Json>(&raw) else {
+         return rewrite_handler::Verdict::Keep;
+      };
+      strip(&mut json, None);
+      let _ = set_raw_json(payload, &json.to_string());
+      rewrite_handler::Verdict::Keep
+   }
+
+   async fn gateway_event(tag: u32, _payload: &Payload) {
+      if tag == 1 {
+         SELF.set(current_user());
+      }
+   }
+
+   async fn discord_rewrite_response(
+      _tag: u32,
+      _request: sunbird::plugin::discord::Request,
+      response: Response,
+   ) -> Option<Response> {
+      if !(200..300).contains(&response.status) {
+         return None;
+      }
+      if !THEMING.iter().any(|key| response.body.contains(key)) {
+         return None;
+      }
+      let Ok(mut body) = serde_json::from_str::<Json>(&response.body) else {
+         return None;
+      };
+      strip(&mut body, None);
+      Some(Response {
+         status: response.status,
+         body:   body.to_string(),
+      })
+   }
+}
