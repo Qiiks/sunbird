@@ -25,6 +25,7 @@ use phoenix_runtime::{
    UiRefusal,
    WasmAction,
    WasmDecorator,
+   WasmTab,
 };
 
 use crate::patches::{
@@ -55,6 +56,7 @@ enum Owned {
    Decorator(u64),
    Action(u64),
    Button(u64),
+   Tab(u64),
 }
 
 static CONTRIBUTIONS: LazyLock<Mutex<HashMap<Owned, ContributionId>>> =
@@ -160,6 +162,41 @@ pub fn redecorate(decorator: &WasmDecorator, item: Option<u64>) {
       },
       (_, item) => update(id, item.map(|message| Place::Message(message.to_string()))),
    }
+}
+
+pub fn tab_added(tab: &WasmTab) {
+   stand_in(Owned::Tab(tab.id), Contribution {
+      id:          ContributionId::next(),
+      plugin:      tab.plugin.clone(),
+      target:      Target::Tab,
+      label:       tab.title.clone(),
+      icon:        None,
+      tint:        None,
+      danger:      false,
+      priority:    tab.priority,
+      conditional: false,
+   });
+}
+
+pub fn tab_removed(tab: &WasmTab) {
+   take_down(Owned::Tab(tab.id));
+}
+
+/// Tells the wasm tab behind `contribution` it opened on `user`'s profile,
+/// returning whether a wasm tab owns `contribution`.
+pub fn tab_opened(contribution: ContributionId, user: &str) -> bool {
+   let Some(Owned::Tab(tab)) = owner(contribution) else {
+      return false;
+   };
+   if let Ok(user) = user.parse() {
+      phoenix_runtime::wasm_tab_opened(tab, user);
+   }
+   true
+}
+
+/// The contribution standing in for wasm tab `tab`.
+pub fn tab_contribution(tab: u64) -> Option<ContributionId> {
+   contributions().get(&Owned::Tab(tab)).copied()
 }
 
 pub fn action_added(action: &WasmAction) {
@@ -311,7 +348,7 @@ pub fn press(contribution: ContributionId, message: Option<&str>) -> bool {
             }
          });
       },
-      Some(Owned::Decorator(_)) | None => return false,
+      Some(Owned::Decorator(_) | Owned::Tab(_)) | None => return false,
    }
    true
 }

@@ -34,6 +34,7 @@ use phoenix_runtime::{
    ChoiceSpec,
    IconSpec,
    WasmAction,
+   WasmTab,
 };
 use phoenix_sigs::desktop::{
    self,
@@ -132,6 +133,8 @@ pub enum Owner {
    Js,
    /// Wasm action `action`, or its submenu row `child`.
    Wasm { action: u64, child: Option<u32> },
+   /// Wasm profile tab `tab`, opened for the message's author.
+   Tab(u64),
 }
 
 static ACTIVE_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -254,6 +257,47 @@ pub fn wasm_added(action: &WasmAction) {
    merge();
 }
 
+/// Wasm profile tab `tab` as a row that opens it for the message's author.
+pub fn tab_added(tab: &WasmTab) {
+   static NEXT: AtomicU64 = AtomicU64::new(1 << 56);
+   let row = ActionMeta {
+      id:          NEXT.fetch_add(1, Ordering::Relaxed),
+      label:       tab.title.clone(),
+      icon:        None,
+      danger:      false,
+      priority:    tab.priority,
+      has_visible: false,
+      parent:      None,
+      owner:       Owner::Tab(tab.id),
+   };
+   if let Ok(mut guard) = WASM_ACTIONS.write() {
+      guard.push(row);
+   }
+   merge();
+}
+
+pub fn tab_removed(tab: u64) {
+   if let Ok(mut guard) = WASM_ACTIONS.write() {
+      guard.retain(|meta| !matches!(meta.owner, Owner::Tab(id) if id == tab));
+   }
+   merge();
+}
+
+/// The author of the message in `json`, as Phoenix serialized it.
+fn author_of(json: &str) -> Option<u64> {
+   #[derive(serde::Deserialize)]
+   struct Author {
+      id: String,
+   }
+
+   #[derive(serde::Deserialize)]
+   struct Message {
+      author: Option<Author>,
+   }
+
+   serde_json::from_str::<Message>(json).ok()?.author?.id.parse().ok()
+}
+
 pub fn wasm_removed(action: u64) {
    if let Ok(mut guard) = WASM_ACTIONS.write() {
       guard.retain(|meta| !matches!(meta.owner, Owner::Wasm { action: id, .. } if id == action));
@@ -296,6 +340,12 @@ fn ensure_worker() -> &'static mpsc::Sender<PendingClick> {
                         child,
                         &message_json(click.message, click.channel),
                      );
+                  },
+                  Some(Owner::Tab(tab)) => {
+                     match author_of(&message_json(click.message, click.channel)) {
+                        Some(user) => phoenix_runtime::wasm_tab_opened(tab, user),
+                        None => phoenix_ui_desktop::toast("This message has no author to show"),
+                     }
                   },
                   Some(Owner::Js) => {
                      if let Some(engine) = phoenix_runtime::engine() {
@@ -636,6 +686,7 @@ fn append_plugin_actions(
                   &message_json(message_id, channel_id),
                )
             },
+            Owner::Tab(_) => true,
             Owner::Js => {
                phoenix_runtime::engine().is_none_or(|engine| {
                   crate::js::ui::check_action_visible(&engine, action.id, message_id, channel_id)

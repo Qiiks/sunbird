@@ -93,6 +93,7 @@ use crate::{
          self,
          NodeData,
       },
+      tabs::ProfileTab,
    },
 };
 
@@ -1614,7 +1615,7 @@ impl ui::Host for Guest {
       title: String,
       root: Resource<Node>,
    ) -> Result<Resource<Mounted>, ui::UiError> {
-      self.show_page(title, &root)
+      self.show_page(title, &root, None)
    }
 
    fn decorate(
@@ -1624,6 +1625,15 @@ impl ui::Host for Guest {
       priority: i32,
    ) -> Result<Resource<crate::wasm::decorations::Decorator>, ui::UiError> {
       self.add_decorator(tag, decoration, priority)
+   }
+
+   fn add_profile_tab(
+      &mut self,
+      tag: u32,
+      title: String,
+      priority: i32,
+   ) -> Result<Resource<ProfileTab>, ui::UiError> {
+      self.add_tab(tag, title, priority)
    }
 
    fn add_message_action(

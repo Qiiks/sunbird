@@ -379,6 +379,12 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
    if target.is_some_and(Target::decorates) {
       return decorate(contribution, place);
    }
+   // A wasm tab's page arrives later, when its plugin shows a tree.
+   if let Place::User(Some(user)) = &place
+      && wasm::tab_opened(contribution, user)
+   {
+      return Vec::new();
+   }
    // A message action's `visible` decides on the message, so it gets the
    // same context as the press.
    let context = if target == Some(Target::Action) {

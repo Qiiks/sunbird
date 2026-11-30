@@ -177,12 +177,22 @@ interface ui {
    /// Dropping it takes the row down.
    resource action;
 
+   /// A tab of its own on profiles. Its tag gets `opened(user)` when a profile shows it, and the
+   /// plugin answers with `show`. Desktop has no profile tabs, so it adds a message action that
+   /// opens the tab for the message's author as a page.
+   resource profile-tab {
+      /// `root` and everything under it as the tab's page on `user`'s profile, redrawn as nodes
+      /// change.
+      show: func(user: snowflake, root: borrow<node>) -> result<mounted, ui-error>;
+   }
+
    mount: func(slot: slot, root: borrow<node>) -> result<mounted, ui-error>;
    /// `root` and everything under it as a page of its own, redrawn as nodes change. The root's
    /// tag gets `dismissed` when the user closes it.
    open-page: func(title: string, root: borrow<node>) -> result<mounted, ui-error>;
    decorate: func(tag: u32, where: decoration, priority: s32) -> result<decorator, ui-error>;
    add-message-action: func(tag: u32, action: message-action) -> result<action, ui-error>;
+   add-profile-tab: func(tag: u32, title: string, priority: s32) -> result<profile-tab, ui-error>;
    /// Without `message`, a list of `options` like Discord's message menu. With it, a dialog
    /// with the text and up to three buttons, the first the main one. The index picked, or
    /// `none` when dismissed.
@@ -208,6 +218,8 @@ interface ui-handler {
       submit(string),
       toggled(bool),
       dismissed,
+      /// A profile tab opened on the user's profile.
+      opened(snowflake),
    }
 
    on-event: async func(tag: u32, event: event, place: place);

@@ -26,6 +26,7 @@ use crate::{
    PageSpec,
    Space,
    TextStyle,
+   WasmTab,
    wasm::{
       Guest,
       bindings::{
@@ -252,10 +253,13 @@ pub(crate) fn redraw(node: &Arc<Mutex<NodeData>>) {
 }
 
 impl Guest {
+   /// Shows `root`'s tree as a page of its own, or with `tab` as that tab's
+   /// page on the user's profile.
    pub(crate) fn show_page(
       &mut self,
       title: String,
       root: &Resource<Node>,
+      tab: Option<(&WasmTab, u64)>,
    ) -> Result<Resource<Mounted>, ui::UiError> {
       let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
       let tree = Arc::clone(
@@ -280,7 +284,11 @@ impl Guest {
          root: Arc::clone(&tree),
          keys,
       });
-      if let Err(refused) = platform.open_page(id, &spec) {
+      let shown = match tab {
+         Some((tab, user)) => platform.show_tab(tab, user, id, &spec),
+         None => platform.open_page(id, &spec),
+      };
+      if let Err(refused) = shown {
          lock(&PAGES).remove(&id);
          return Err(refusal(refused));
       }

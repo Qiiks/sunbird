@@ -158,6 +158,15 @@ pub struct WasmDecorator {
    pub priority:   i32,
 }
 
+/// A wasm plugin's profile tab, as platforms see it.
+#[derive(Clone, Debug)]
+pub struct WasmTab {
+   pub id:       u64,
+   pub plugin:   String,
+   pub title:    String,
+   pub priority: i32,
+}
+
 /// A wasm plugin's page: its title and the node tree it built.
 #[derive(Clone, Debug)]
 pub struct PageSpec {
@@ -499,6 +508,25 @@ pub trait Platform: Sync {
    fn decorator_added(&self, _decorator: &WasmDecorator) {}
 
    fn decorator_removed(&self, _decorator: &WasmDecorator) {}
+
+   /// Adds `tab` to profiles. Opening it reaches [`crate::wasm_tab_opened`].
+   fn tab_added(&self, _tab: &WasmTab) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn tab_removed(&self, _tab: &WasmTab) {}
+
+   /// Draws `page` as `tab`'s page on `user`'s profile, redrawn through
+   /// [`Self::update_page`] and taken down through [`Self::close_page`].
+   fn show_tab(
+      &self,
+      _tab: &WasmTab,
+      _user: u64,
+      _id: u64,
+      _page: &PageSpec,
+   ) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
 
    /// Forgets what `decorator` drew for item `id`, or for every item, and
    /// asks it again.

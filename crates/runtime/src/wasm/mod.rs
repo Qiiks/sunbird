@@ -20,6 +20,7 @@ pub mod entities;
 pub mod imports;
 pub mod pages;
 pub mod regex;
+pub mod tabs;
 
 use std::{
    collections::{

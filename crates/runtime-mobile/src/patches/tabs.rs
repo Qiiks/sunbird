@@ -30,6 +30,7 @@ use crate::patches::{
    Draft,
    Handler,
    Outcome,
+   tree,
 };
 
 const DANGER: i64 = 4_294_475_386;
@@ -152,8 +153,13 @@ pub fn page(
    contribution: &Contribution,
    outcome: Option<Outcome>,
 ) -> Draft {
+   let mut kids = Vec::new();
    let blocks = match outcome {
       Some(Outcome::Page(blocks)) => blocks,
+      Some(Outcome::Tree { page, root }) => {
+         kids.push(tree::draft(page, &root));
+         Vec::new()
+      },
       None => {
          vec![Block::Text {
             title: None,
@@ -164,7 +170,6 @@ pub fn page(
       Some(_) => Vec::new(),
    };
    let id = contribution.id;
-   let mut kids = Vec::new();
    let mut after_entry = false;
    for block in blocks {
       let entry = matches!(block, Block::Entry { .. });

@@ -90,6 +90,7 @@ use phoenix_runtime::{
    UiRefusal,
    WasmAction,
    WasmDecorator,
+   WasmTab,
    discord::{
       Authorization,
       DiscordError,
@@ -1043,6 +1044,25 @@ impl Platform for Desktop {
 
    fn decorator_removed(&self, decorator: &WasmDecorator) {
       redecorate(decorator.decoration, None);
+   }
+
+   fn tab_added(&self, tab: &WasmTab) -> Result<(), UiRefusal> {
+      context_menu::tab_added(tab);
+      Ok(())
+   }
+
+   fn tab_removed(&self, tab: &WasmTab) {
+      context_menu::tab_removed(tab.id);
+   }
+
+   fn show_tab(
+      &self,
+      _tab: &WasmTab,
+      _user: u64,
+      id: u64,
+      page: &PageSpec,
+   ) -> Result<(), UiRefusal> {
+      self.open_page(id, page)
    }
 
    fn redecorate(&self, decorator: &WasmDecorator, id: Option<u64>) {

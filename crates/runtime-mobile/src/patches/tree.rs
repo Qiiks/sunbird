@@ -34,8 +34,11 @@ use phoenix_ui_mobile::{
 use phoenix_wire::Value;
 
 use crate::patches::{
+   ContributionId,
    Draft,
    Handler,
+   Outcome,
+   Place,
    wasm::uri,
    worker::{
       Job,
@@ -53,25 +56,35 @@ const LINE: i64 = 0x33F6_F6F7;
 /// Phone page ids for wasm pages, clear of the ones JS pages count up from.
 const FIRST_PAGE: u32 = 1 << 31;
 
-/// The wasm host's page id behind each phone page.
-static PAGES: LazyLock<Mutex<HashMap<u32, u64>>> = LazyLock::new(Mutex::default);
+/// The wasm host's page behind a phone page id.
+struct Shown {
+   id:  u64,
+   /// The profile tab and profile a tab's page is drawn on.
+   tab: Option<(ContributionId, Place)>,
+}
 
-fn pages() -> MutexGuard<'static, HashMap<u32, u64>> {
+static PAGES: LazyLock<Mutex<HashMap<u32, Shown>>> = LazyLock::new(Mutex::default);
+
+fn pages() -> MutexGuard<'static, HashMap<u32, Shown>> {
    PAGES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn phone_page(id: u64) -> Option<u32> {
+fn phone_page(id: u64) -> Option<(u32, Option<(ContributionId, Place)>)> {
    pages()
       .iter()
-      .find(|(_, known)| **known == id)
-      .map(|(page, _)| *page)
+      .find(|(_, shown)| shown.id == id)
+      .map(|(page, shown)| (*page, shown.tab.clone()))
+}
+
+fn next_page() -> u32 {
+   static NEXT: AtomicU32 = AtomicU32::new(FIRST_PAGE);
+
+   NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 pub fn open(id: u64, page: &PageSpec) {
-   static NEXT: AtomicU32 = AtomicU32::new(FIRST_PAGE);
-
-   let phone = NEXT.fetch_add(1, Ordering::Relaxed);
-   pages().insert(phone, id);
+   let phone = next_page();
+   pages().insert(phone, Shown { id, tab: None });
    queue(Job::OpenTree {
       id:    phone,
       title: page.title.clone(),
@@ -79,19 +92,48 @@ pub fn open(id: u64, page: &PageSpec) {
    });
 }
 
+/// Draws wasm page `id` as profile tab `tab`'s page on `user`'s profile.
+pub fn show_tab(tab: ContributionId, user: u64, id: u64, page: &PageSpec) {
+   let phone = next_page();
+   let place = Place::User(Some(user.to_string()));
+   pages().insert(phone, Shown {
+      id,
+      tab: Some((tab, place.clone())),
+   });
+   queue(Job::Evaluated(tab, place, Outcome::Tree {
+      page: phone,
+      root: page.root.clone(),
+   }));
+}
+
 pub fn update(id: u64, page: &PageSpec) {
-   if let Some(phone) = phone_page(id) {
-      queue(Job::ReplaceTree {
-         id:   phone,
-         root: draft(phone, &page.root),
-      });
+   match phone_page(id) {
+      Some((phone, Some((tab, place)))) => {
+         queue(Job::Evaluated(tab, place, Outcome::Tree {
+            page: phone,
+            root: page.root.clone(),
+         }));
+      },
+      Some((phone, None)) => {
+         queue(Job::ReplaceTree {
+            id:   phone,
+            root: draft(phone, &page.root),
+         });
+      },
+      None => {},
    }
 }
 
 pub fn close(id: u64) {
-   if let Some(phone) = phone_page(id) {
-      pages().remove(&phone);
-      queue(Job::ClosePage(phone));
+   let Some((phone, tab)) = phone_page(id) else {
+      return;
+   };
+   let mut pages = pages();
+   pages.remove(&phone);
+   match tab {
+      Some(shown) if pages.values().any(|other| other.tab.as_ref() == Some(&shown)) => {},
+      Some((tab, place)) => queue(Job::Evaluated(tab, place, Outcome::Page(Vec::new()))),
+      None => queue(Job::ClosePage(phone)),
    }
 }
 
@@ -101,16 +143,16 @@ pub fn closed(page: u32) -> bool {
    if page < FIRST_PAGE {
       return false;
    }
-   let id = pages().remove(&page);
-   if let Some(id) = id {
-      phoenix_runtime::wasm_page_event(id, PageEvent::Dismissed);
+   let shown = pages().remove(&page);
+   if let Some(shown) = shown {
+      phoenix_runtime::wasm_page_event(shown.id, PageEvent::Dismissed);
    }
    true
 }
 
 /// Sends a press, a toggle or typing on phone page `page` to its plugin.
 pub fn event(page: u32, event: PageEvent) {
-   let id = pages().get(&page).copied();
+   let id = pages().get(&page).map(|shown| shown.id);
    if let Some(id) = id {
       phoenix_runtime::wasm_page_event(id, event);
    }
@@ -171,7 +213,7 @@ fn pressable(mut draft: Draft, label: &str, press: Handler) -> Draft {
 }
 
 /// `node` as views on phone page `page`.
-fn draft(page: u32, node: &PageNode) -> Draft {
+pub fn draft(page: u32, node: &PageNode) -> Draft {
    let kids = || node.children.iter().map(|child| draft(page, child)).collect();
    match &node.kind {
       PageKind::Row { gap, align: at, wrap } => {

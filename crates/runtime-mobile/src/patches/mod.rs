@@ -55,6 +55,7 @@ use std::{
    time::Instant,
 };
 
+use phoenix_runtime::PageNode;
 use phoenix_ui_mobile::{
    Node,
    Op,
@@ -167,6 +168,11 @@ pub enum Outcome {
    Shown(bool),
    /// A profile tab's page.
    Page(Vec<Block>),
+   /// A wasm profile tab's page, drawn from its tree as phone page `page`.
+   Tree {
+      page: u32,
+      root: PageNode,
+   },
 }
 
 /// A piece of a profile tab's page. `handler` indexes the callbacks the

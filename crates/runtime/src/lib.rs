@@ -81,6 +81,7 @@ pub use platform::{
    UiRefusal,
    WasmAction,
    WasmDecorator,
+   WasmTab,
 };
 
 #[derive(Debug, flub::Error)]
@@ -549,6 +550,14 @@ pub fn wasm_page_event(page: u64, event: PageEvent) {
    wasm::pages::event(page, event);
    #[cfg(target_os = "ios")]
    let _ = (page, event);
+}
+
+/// Tells the plugin behind wasm profile tab `tab` that it opened on `user`.
+pub fn wasm_tab_opened(tab: u64, user: u64) {
+   #[cfg(not(target_os = "ios"))]
+   wasm::tabs::opened(tab, user);
+   #[cfg(target_os = "ios")]
+   let _ = (tab, user);
 }
 
 /// Sends a press to the wasm button the platform mounted as `id`.

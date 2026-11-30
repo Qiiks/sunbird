@@ -61,6 +61,7 @@ use phoenix_runtime::{
    UiRefusal,
    WasmAction,
    WasmDecorator,
+   WasmTab,
    discord::{
       Authorization,
       DiscordError,
@@ -416,6 +417,28 @@ impl Platform for Mobile {
 
    fn decorator_removed(&self, decorator: &WasmDecorator) {
       patches::wasm::decorator_removed(decorator);
+   }
+
+   fn tab_added(&self, tab: &WasmTab) -> Result<(), UiRefusal> {
+      patches::wasm::tab_added(tab);
+      Ok(())
+   }
+
+   fn tab_removed(&self, tab: &WasmTab) {
+      patches::wasm::tab_removed(tab);
+   }
+
+   fn show_tab(
+      &self,
+      tab: &WasmTab,
+      user: u64,
+      id: u64,
+      page: &PageSpec,
+   ) -> Result<(), UiRefusal> {
+      let contribution =
+         patches::wasm::tab_contribution(tab.id).ok_or(UiRefusal::NotOnThisPlatform)?;
+      patches::tree::show_tab(contribution, user, id, page);
+      Ok(())
    }
 
    fn redecorate(&self, decorator: &WasmDecorator, id: Option<u64>) {
