@@ -22,6 +22,7 @@
 //! }
 //! ```
 
+mod json;
 mod settings;
 
 use proc_macro::TokenStream;
@@ -653,6 +654,8 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
       }
    });
 
+   let json_traits = json::traits();
+
    Ok(quote! {
       ::wit_bindgen::generate!({
          inline: #world,
@@ -677,6 +680,8 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          }
       )*
       #fetch_error
+
+      #json_traits
 
       #[unsafe(link_section = "sunbird:manifest")]
       #[used]
@@ -798,6 +803,27 @@ pub fn derive_settings(input: TokenStream) -> TokenStream {
 pub fn derive_choice(input: TokenStream) -> TokenStream {
    let input = parse_macro_input!(input as syn::DeriveInput);
    settings::derive_choice(&input)
+      .unwrap_or_else(syn::Error::into_compile_error)
+      .into()
+}
+
+/// Reads a struct of named fields, or a unit enum from a string, out of JSON
+/// the host parsed. Fields take `#[json(rename = "..")]` and `#[json(default)]`,
+/// and missing `Option` fields read as None.
+#[proc_macro_derive(FromJson, attributes(json))]
+pub fn derive_from_json(input: TokenStream) -> TokenStream {
+   let input = parse_macro_input!(input as syn::DeriveInput);
+   json::derive_from_json(&input)
+      .unwrap_or_else(syn::Error::into_compile_error)
+      .into()
+}
+
+/// Writes a struct of named fields as a JSON object, or a unit enum as a
+/// string. Fields take `#[json(rename = "..")]` and `#[json(skip_if_none)]`.
+#[proc_macro_derive(ToJson, attributes(json))]
+pub fn derive_to_json(input: TokenStream) -> TokenStream {
+   let input = parse_macro_input!(input as syn::DeriveInput);
+   json::derive_to_json(&input)
       .unwrap_or_else(syn::Error::into_compile_error)
       .into()
 }
