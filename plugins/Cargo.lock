@@ -6,6 +6,7 @@ version = 4
 name = "anonymise-file-names"
 version = "1.1.0"
 dependencies = [
+ "lol_alloc",
  "serde_json",
  "sunbird-sdk",
  "wit-bindgen",
@@ -27,6 +28,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 name = "blur-nsfw"
 version = "0.3.0"
 dependencies = [
+ "lol_alloc",
  "serde_json",
  "sunbird-sdk",
  "wit-bindgen",
@@ -36,6 +38,7 @@ dependencies = [
 name = "clear-urls"
 version = "0.2.0"
 dependencies = [
+ "lol_alloc",
  "sunbird-sdk",
  "wit-bindgen",
 ]
@@ -44,6 +47,7 @@ dependencies = [
 name = "dearrow"
 version = "0.3.0"
 dependencies = [
+ "lol_alloc",
  "serde",
  "serde_json",
  "sunbird-sdk",
@@ -54,6 +58,7 @@ dependencies = [
 name = "disable-call-idle"
 version = "0.2.0"
 dependencies = [
+ "lol_alloc",
  "sunbird-sdk",
  "wit-bindgen",
 ]
@@ -68,6 +73,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 name = "fix-embeds"
 version = "1.3.0"
 dependencies = [
+ "lol_alloc",
  "sunbird-sdk",
  "wit-bindgen",
 ]
@@ -82,6 +88,8 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 name = "global-badges"
 version = "0.6.0"
 dependencies = [
+ "lol_alloc",
+ "serde",
  "serde_json",
  "sunbird-sdk",
  "wit-bindgen",
@@ -106,6 +114,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 name = "hide-composer-buttons"
 version = "1.1.0"
 dependencies = [
+ "lol_alloc",
  "sunbird-sdk",
  "wit-bindgen",
 ]
@@ -141,10 +150,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
+name = "lock_api"
+version = "0.4.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
+dependencies = [
+ "scopeguard",
+]
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "lol_alloc"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83e5106554cabc97552dcadf54f57560ae6af3276652f82ca2be06120dc4c5dc"
+dependencies = [
+ "spin",
+]
 
 [[package]]
 name = "macro-string"
@@ -167,6 +194,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "message-latency"
 version = "0.2.0"
 dependencies = [
+ "lol_alloc",
  "serde_json",
  "sunbird-sdk",
  "wit-bindgen",
@@ -176,6 +204,7 @@ dependencies = [
 name = "no-blocked-messages"
 version = "1.1.0"
 dependencies = [
+ "lol_alloc",
  "serde_json",
  "sunbird-sdk",
  "wit-bindgen",
@@ -185,6 +214,7 @@ dependencies = [
 name = "no-haptics"
 version = "0.2.0"
 dependencies = [
+ "lol_alloc",
  "sunbird-sdk",
  "wit-bindgen",
 ]
@@ -193,6 +223,7 @@ dependencies = [
 name = "no-pending-count"
 version = "0.2.0"
 dependencies = [
+ "lol_alloc",
  "sunbird-sdk",
  "wit-bindgen",
 ]
@@ -201,6 +232,7 @@ dependencies = [
 name = "no-profile-themes"
 version = "0.3.0"
 dependencies = [
+ "lol_alloc",
  "serde_json",
  "sunbird-sdk",
  "wit-bindgen",
@@ -210,6 +242,7 @@ dependencies = [
 name = "no-reply-mention"
 version = "0.2.0"
 dependencies = [
+ "lol_alloc",
  "serde_json",
  "sunbird-sdk",
  "wit-bindgen",
@@ -250,6 +283,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
+name = "scopeguard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -259,6 +298,7 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 name = "send-and-forget"
 version = "0.2.0"
 dependencies = [
+ "lol_alloc",
  "sunbird-sdk",
  "wit-bindgen",
 ]
@@ -310,6 +350,7 @@ dependencies = [
 name = "silent-message-toggle"
 version = "1.1.0"
 dependencies = [
+ "lol_alloc",
  "serde_json",
  "sunbird-sdk",
  "wit-bindgen",
@@ -319,14 +360,25 @@ dependencies = [
 name = "silent-typing"
 version = "1.2.0"
 dependencies = [
+ "lol_alloc",
  "sunbird-sdk",
  "wit-bindgen",
+]
+
+[[package]]
+name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+dependencies = [
+ "lock_api",
 ]
 
 [[package]]
 name = "spoiler-mode"
 version = "1.4.0"
 dependencies = [
+ "lol_alloc",
  "serde_json",
  "sunbird-sdk",
  "wit-bindgen",
@@ -336,6 +388,7 @@ dependencies = [
 name = "spotify-tweaks"
 version = "0.2.0"
 dependencies = [
+ "lol_alloc",
  "sunbird-sdk",
  "wit-bindgen",
 ]
@@ -377,6 +430,7 @@ dependencies = [
 name = "text-replace"
 version = "0.2.0"
 dependencies = [
+ "lol_alloc",
  "regex-lite",
  "serde_json",
  "sunbird-sdk",
@@ -393,6 +447,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "view-icons"
 version = "1.1.0"
 dependencies = [
+ "lol_alloc",
  "sunbird-sdk",
  "wit-bindgen",
 ]

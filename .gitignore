@@ -59,6 +59,8 @@
 
 !plugins/
 !plugins/*/
+!plugins/.cargo/config.toml
+!plugins/rust-toolchain.toml
 !plugins/Cargo.lock
 !plugins/Cargo.toml
 !plugins/*/Cargo.toml

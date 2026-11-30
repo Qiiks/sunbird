@@ -29,6 +29,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+lol_alloc   = "0.4"
 regex-lite  = "0.1"
 serde       = { default-features = false, features = [ "alloc", "derive" ], version = "1" }
 serde_json  = { default-features = false, features = [ "alloc" ], version = "1" }
@@ -38,6 +39,6 @@ wit-bindgen = "0.63"
 [profile.release]
 codegen-units = 1
 lto           = true
-opt-level     = "s"
+opt-level     = "z"
 panic         = "abort"
 strip         = true

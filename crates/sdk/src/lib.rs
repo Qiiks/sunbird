@@ -10,6 +10,7 @@
 //! ```ignore
 //! sunbird_sdk::plugin! {
 //!    plugin: ClearUrls,
+//!    tags: Hook,
 //!    grants: [rewrite, messages],
 //!    description: "Removes tracking parameters from links",
 //!    version: "0.2.0",
@@ -19,7 +20,7 @@
 //! struct ClearUrls;
 //!
 //! impl Plugin for ClearUrls {
-//!    fn send(_tag: u32, text: String, _place: Place) -> Verdict { ... }
+//!    fn send(tag: Hook, text: String, _place: Place) -> Verdict { ... }
 //! }
 //! ```
 
@@ -108,11 +109,14 @@ struct Plugin {
    manifest: Manifest,
    /// The type implementing the generated `Plugin` trait.
    ty:       syn::Path,
+   /// What the plugin's handlers receive in place of the raw `u32` tag.
+   tags:     Option<syn::Path>,
 }
 
 impl Parse for Plugin {
    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-      let (mut grants, mut manifest, mut ty) = (Vec::new(), Manifest::default(), None);
+      let (mut grants, mut manifest, mut ty, mut tags) =
+         (Vec::new(), Manifest::default(), None, None);
       while !input.is_empty() {
          let key = input.parse::<Ident>()?;
          input.parse::<Token![:]>()?;
@@ -132,10 +136,11 @@ impl Parse for Plugin {
             "enabled" => manifest.enabled = Some(input.parse::<LitBool>()?.value),
             "unlisted" => manifest.unlisted = input.parse::<LitBool>()?.value,
             "plugin" => ty = Some(input.parse::<syn::Path>()?),
+            "tags" => tags = Some(input.parse::<syn::Path>()?),
             _ => {
                return Err(syn::Error::new(
                   key.span(),
-                  "expected plugin, grants, description, version, author, enabled, warning, \
+                  "expected plugin, tags, grants, description, version, author, enabled, warning, \
                    unlisted or min_sunbird",
                ));
             },
@@ -150,6 +155,7 @@ impl Parse for Plugin {
          grants,
          manifest,
          ty,
+         tags,
       })
    }
 }
@@ -184,6 +190,9 @@ pub fn plugin(input: TokenStream) -> TokenStream {
    let length = manifest.len();
 
    let ty = plugin.ty;
+   let tags = plugin
+      .tags
+      .map_or_else(|| quote!(u32), |tags| quote!(#tags));
    let has = |grant: fn(Grant) -> bool| plugin.grants.iter().any(|&granted| grant(granted));
    let gateway = has(|grant| matches!(grant, Grant::Gateway | Grant::Rewrite));
    let rewrite = has(|grant| matches!(grant, Grant::Rewrite));
@@ -195,14 +204,43 @@ pub fn plugin(input: TokenStream) -> TokenStream {
    let imports = quote!(sunbird::plugin);
    let mut methods = Vec::new();
    let mut forwards = Vec::new();
+   let mut errors = vec![
+      quote!(#imports::ui::UiError),
+      quote!(#imports::storage::StorageError),
+      quote!(#imports::commands::CommandError),
+   ];
+   if gateway {
+      errors.push(quote!(#imports::gateway::GatewayError));
+   }
+   if discord {
+      errors.push(quote!(#imports::discord::RequestError));
+   }
+   let fetch_error = has(|grant| matches!(grant, Grant::Http)).then(|| {
+      quote! {
+         impl From<#imports::http::FetchError> for String {
+            fn from(err: #imports::http::FetchError) -> Self {
+               use #imports::http::FetchError;
+               match err {
+                  FetchError::BadUrl => "bad-url".to_owned(),
+                  FetchError::Timeout => "timeout".to_owned(),
+                  FetchError::TooLarge => "too-large".to_owned(),
+                  FetchError::Network(reason) => reason,
+               }
+            }
+         }
+      }
+   });
    if gateway {
       methods.push(quote! {
-         async fn gateway_event(_tag: u32, _payload: &#imports::gateway::Payload) {}
+         async fn gateway_event(_tag: Tag, _payload: &#imports::gateway::Payload) {}
       });
       forwards.push(quote! {
          impl #handlers::gateway_handler::Guest for SunbirdExports {
             async fn on_event(tag: u32, payload: &#imports::gateway::Payload) {
-               <#ty as Plugin>::gateway_event(tag, payload).await;
+               let Ok(tag) = Tag::try_from(tag) else {
+               return;
+            };
+            <#ty as Plugin>::gateway_event(tag, payload).await;
             }
          }
       });
@@ -210,7 +248,7 @@ pub fn plugin(input: TokenStream) -> TokenStream {
    if rewrite {
       methods.push(quote! {
          fn rewrite(
-            _tag: u32,
+            _tag: Tag,
             _payload: &#imports::gateway::Payload,
          ) -> #handlers::rewrite_handler::Verdict {
             #handlers::rewrite_handler::Verdict::Keep
@@ -222,7 +260,10 @@ pub fn plugin(input: TokenStream) -> TokenStream {
                tag: u32,
                payload: &#imports::gateway::Payload,
             ) -> #handlers::rewrite_handler::Verdict {
-               <#ty as Plugin>::rewrite(tag, payload)
+               let Ok(tag) = Tag::try_from(tag) else {
+               return #handlers::rewrite_handler::Verdict::Keep;
+            };
+            <#ty as Plugin>::rewrite(tag, payload)
             }
          }
       });
@@ -230,7 +271,7 @@ pub fn plugin(input: TokenStream) -> TokenStream {
    if discord {
       methods.push(quote! {
          async fn discord_response(
-            _tag: u32,
+            _tag: Tag,
             _request: #imports::discord::Request,
             _response: #imports::discord::Response,
          ) {
@@ -243,7 +284,10 @@ pub fn plugin(input: TokenStream) -> TokenStream {
                request: #imports::discord::Request,
                response: #imports::discord::Response,
             ) {
-               <#ty as Plugin>::discord_response(tag, request, response).await;
+               let Ok(tag) = Tag::try_from(tag) else {
+               return;
+            };
+            <#ty as Plugin>::discord_response(tag, request, response).await;
             }
          }
       });
@@ -251,14 +295,14 @@ pub fn plugin(input: TokenStream) -> TokenStream {
    if write {
       methods.push(quote! {
          fn discord_request(
-            _tag: u32,
+            _tag: Tag,
             _request: #imports::discord::Request,
          ) -> #handlers::discord_write_handler::RequestVerdict {
             #handlers::discord_write_handler::RequestVerdict::Keep
          }
 
          async fn discord_rewrite_response(
-            _tag: u32,
+            _tag: Tag,
             _request: #imports::discord::Request,
             _response: #imports::discord::Response,
          ) -> Option<#imports::discord::Response> {
@@ -271,7 +315,10 @@ pub fn plugin(input: TokenStream) -> TokenStream {
                tag: u32,
                request: #imports::discord::Request,
             ) -> #handlers::discord_write_handler::RequestVerdict {
-               <#ty as Plugin>::discord_request(tag, request)
+               let Ok(tag) = Tag::try_from(tag) else {
+               return #handlers::discord_write_handler::RequestVerdict::Keep;
+            };
+            <#ty as Plugin>::discord_request(tag, request)
             }
 
             async fn on_response(
@@ -279,7 +326,10 @@ pub fn plugin(input: TokenStream) -> TokenStream {
                request: #imports::discord::Request,
                response: #imports::discord::Response,
             ) -> Option<#imports::discord::Response> {
-               <#ty as Plugin>::discord_rewrite_response(tag, request, response).await
+               let Ok(tag) = Tag::try_from(tag) else {
+               return None;
+            };
+            <#ty as Plugin>::discord_rewrite_response(tag, request, response).await
             }
          }
       });
@@ -287,7 +337,7 @@ pub fn plugin(input: TokenStream) -> TokenStream {
    if messages {
       methods.push(quote! {
          fn send(
-            _tag: u32,
+            _tag: Tag,
             _text: String,
             _place: #imports::types::Place,
          ) -> #handlers::messages_handler::Verdict {
@@ -301,7 +351,10 @@ pub fn plugin(input: TokenStream) -> TokenStream {
                text: String,
                place: #imports::types::Place,
             ) -> #handlers::messages_handler::Verdict {
-               <#ty as Plugin>::send(tag, text, place)
+               let Ok(tag) = Tag::try_from(tag) else {
+               return #handlers::messages_handler::Verdict::Keep;
+            };
+            <#ty as Plugin>::send(tag, text, place)
             }
          }
       });
@@ -315,9 +368,30 @@ pub fn plugin(input: TokenStream) -> TokenStream {
          generate_all,
       });
 
+      // SAFETY: wasm32-unknown-unknown guests have no threads.
+      #[global_allocator]
+      static SUNBIRD_ALLOCATOR: ::lol_alloc::AssumeSingleThreaded<::lol_alloc::FreeListAllocator> =
+         unsafe { ::lol_alloc::AssumeSingleThreaded::new(::lol_alloc::FreeListAllocator::new()) };
+
+      // Lets `init` pass host errors up with `?`. The derived `Debug` would
+      // add about 10 KB of formatting code to the plugin.
+      #(
+         impl From<#errors> for String {
+            fn from(err: #errors) -> Self {
+               err.name().to_owned()
+            }
+         }
+      )*
+      #fetch_error
+
       #[unsafe(link_section = "sunbird:manifest")]
       #[used]
       static SUNBIRD_MANIFEST: [u8; #length] = *#bytes;
+
+      /// What handlers get as `tag`, a `#[derive(sunbird_sdk::Tag)]` enum when
+      /// the plugin passes `tags`. A tag outside it gets the handler's
+      /// do-nothing answer.
+      type Tag = #tags;
 
       /// The calls the host makes into the plugin. Each defaults to doing
       /// nothing, so a plugin implements only the ones it hooks.
@@ -331,26 +405,26 @@ pub fn plugin(input: TokenStream) -> TokenStream {
          async fn setting_pressed(_key: String) {}
 
          async fn ui_event(
-            _tag: u32,
+            _tag: Tag,
             _event: #handlers::ui_handler::Event,
             _place: #imports::types::Place,
          ) {
          }
 
          fn render(
-            _tag: u32,
+            _tag: Tag,
             _item: #handlers::ui_handler::Item,
          ) -> Option<#imports::ui::Node> {
             None
          }
 
          /// Only called for a list the plugin made.
-         fn render_row(_tag: u32, _index: u32) -> #imports::ui::Node {
+         fn render_row(_tag: Tag, _index: u32) -> #imports::ui::Node {
             unreachable!("a row of a list the plugin never made")
          }
 
          async fn command(
-            _tag: u32,
+            _tag: Tag,
             _args: String,
             _place: #imports::types::Place,
          ) -> #handlers::commands_handler::Outcome {
@@ -384,14 +458,23 @@ pub fn plugin(input: TokenStream) -> TokenStream {
             event: #handlers::ui_handler::Event,
             place: #imports::types::Place,
          ) {
+            let Ok(tag) = Tag::try_from(tag) else {
+               return;
+            };
             <#ty as Plugin>::ui_event(tag, event, place).await;
          }
 
          fn render(tag: u32, item: #handlers::ui_handler::Item) -> Option<#imports::ui::Node> {
+            let Ok(tag) = Tag::try_from(tag) else {
+               return None;
+            };
             <#ty as Plugin>::render(tag, item)
          }
 
          fn render_row(tag: u32, index: u32) -> #imports::ui::Node {
+            let Ok(tag) = Tag::try_from(tag) else {
+               unreachable!("a row of a list the plugin never made");
+            };
             <#ty as Plugin>::render_row(tag, index)
          }
       }
@@ -402,6 +485,9 @@ pub fn plugin(input: TokenStream) -> TokenStream {
             args: String,
             place: #imports::types::Place,
          ) -> #handlers::commands_handler::Outcome {
+            let Ok(tag) = Tag::try_from(tag) else {
+               return #handlers::commands_handler::Outcome::None;
+            };
             <#ty as Plugin>::command(tag, args, place).await
          }
       }
@@ -409,6 +495,55 @@ pub fn plugin(input: TokenStream) -> TokenStream {
       #(#forwards)*
 
       export!(SunbirdExports);
+   }
+   .into()
+}
+
+/// Turns a fieldless enum into the `tags` type `plugin!` takes, numbering its
+/// variants from 0 in order.
+#[proc_macro_derive(Tag)]
+pub fn tag(input: TokenStream) -> TokenStream {
+   let input = parse_macro_input!(input as syn::DeriveInput);
+   let ty = &input.ident;
+   let syn::Data::Enum(data) = &input.data else {
+      return syn::Error::new_spanned(ty, "Tag derives only for enums")
+         .into_compile_error()
+         .into();
+   };
+   if let Some(variant) = data
+      .variants
+      .iter()
+      .find(|variant| !variant.fields.is_empty())
+   {
+      return syn::Error::new_spanned(variant, "a tag variant carries no fields")
+         .into_compile_error()
+         .into();
+   }
+   let variants = data
+      .variants
+      .iter()
+      .map(|variant| &variant.ident)
+      .collect::<Vec<_>>();
+   let numbers = (0u32..).take(variants.len()).collect::<Vec<_>>();
+   quote! {
+      impl From<#ty> for u32 {
+         fn from(tag: #ty) -> Self {
+            match tag {
+               #(#ty::#variants => #numbers,)*
+            }
+         }
+      }
+
+      impl TryFrom<u32> for #ty {
+         type Error = u32;
+
+         fn try_from(tag: u32) -> Result<Self, u32> {
+            match tag {
+               #(#numbers => Ok(Self::#variants),)*
+               other => Err(other),
+            }
+         }
+      }
    }
    .into()
 }

@@ -1,7 +1,7 @@
 //! `plugin-pack <plugin dir>... --out <dir>` builds each Rust plugin crate of
-//! the `plugins/` workspace for `wasm32-unknown-unknown`, wraps the module as a
-//! component, writes `<out>/<name>.wasm`, and prints its manifest as a JSON
-//! line.
+//! the `plugins/` workspace for `wasm32-unknown-unknown`, shrinks it with
+//! binaryen's `wasm-opt`, wraps the module as a component, writes
+//! `<out>/<name>.wasm`, and prints its manifest as a JSON line.
 
 use std::{
    env,
@@ -71,6 +71,7 @@ struct Packed {
 }
 
 fn pack(plugin: &Path, out: &Path) -> misstep::Result<Packed> {
+   let plugin = &std::fs::canonicalize(plugin)?;
    let name = plugin
       .file_name()
       .and_then(|name| name.to_str())
@@ -79,8 +80,11 @@ fn pack(plugin: &Path, out: &Path) -> misstep::Result<Packed> {
    let workspace = plugin.parent().context("plugin directory has no parent")?;
    let target =
       env::var_os("CARGO_TARGET_DIR").map_or_else(|| workspace.join("target"), PathBuf::from);
-   let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-   let status = Command::new(cargo)
+   // Plain `cargo` so rustup reads plugins/rust-toolchain.toml. `cargo run`
+   // hands its own toolchain down through `CARGO` and `RUSTUP_TOOLCHAIN`.
+   let status = Command::new("cargo")
+      .current_dir(workspace)
+      .env_remove("RUSTUP_TOOLCHAIN")
       .arg("build")
       .arg("--release")
       .arg("--target=wasm32-unknown-unknown")
@@ -95,7 +99,30 @@ fn pack(plugin: &Path, out: &Path) -> misstep::Result<Packed> {
    let module_path = target
       .join("wasm32-unknown-unknown/release")
       .join(format!("{}.wasm", name.replace('-', "_")));
-   let module = std::fs::read(&module_path).with_context(|| module_path.display().to_string())?;
+   let optimized = target.join(format!("{name}.opt.wasm"));
+   let wasm_opt = env::var_os("WASM_OPT").unwrap_or_else(|| "wasm-opt".into());
+   // rustc's default wasm32 features. Enabling more would let wasm-opt emit
+   // instructions the module never had.
+   let status = Command::new(wasm_opt)
+      .args([
+         "-Oz",
+         "--enable-bulk-memory",
+         "--enable-bulk-memory-opt",
+         "--enable-multivalue",
+         "--enable-mutable-globals",
+         "--enable-nontrapping-float-to-int",
+         "--enable-reference-types",
+         "--enable-sign-ext",
+      ])
+      .arg(&module_path)
+      .arg("-o")
+      .arg(&optimized)
+      .status()
+      .context("running wasm-opt from binaryen")?;
+   if !status.success() {
+      bail!("wasm-opt failed with {status}");
+   }
+   let module = std::fs::read(&optimized).with_context(|| optimized.display().to_string())?;
    let listed = manifest(&module)
       .context("the module has no sunbird:manifest section, call sunbird_sdk::plugin!")?
       .context("sunbird:manifest needs description, version and author")?;
