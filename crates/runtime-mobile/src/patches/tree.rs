@@ -18,6 +18,7 @@ use std::{
 use phoenix_runtime::{
    Align,
    ButtonStyle,
+   IconSpec,
    PageEvent,
    PageKind,
    PageNode,
@@ -243,7 +244,9 @@ fn draft(page: u32, node: &PageNode) -> Draft {
             ],
             Vec::new(),
          );
-         image.set(Prop::TINT, Some(Value::I64(MUTED)));
+         if !matches!(icon, IconSpec::Url(_)) {
+            image.set(Prop::TINT, Some(Value::I64(MUTED)));
+         }
          image
       },
       PageKind::Toggle { label: text, on } => toggle(page, node.key, text, *on),
@@ -324,7 +327,7 @@ fn button(
    page: u32,
    key: u32,
    text: &str,
-   icon: Option<&phoenix_runtime::IconSpec>,
+   icon: Option<&IconSpec>,
    style: ButtonStyle,
    active: bool,
    disabled: bool,

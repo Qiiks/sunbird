@@ -12,6 +12,10 @@ use std::{
    thread,
 };
 
+use base64::{
+   Engine,
+   engine::general_purpose::STANDARD,
+};
 use phoenix_runtime::{
    ButtonSpec,
    ChoiceSpec,
@@ -95,7 +99,7 @@ pub fn uri(icon: Option<&IconSpec>) -> Option<String> {
          Some(snake)
       },
       IconSpec::Url(url) => Some(url.clone()),
-      IconSpec::Svg(_) => None,
+      IconSpec::Svg(svg) => Some(format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg))),
    }
 }
 
