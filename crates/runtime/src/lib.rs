@@ -77,6 +77,7 @@ pub use platform::{
    TextStyle,
    Platform,
    Rendered,
+   ShortcutSpec,
    Tweak,
    UiRefusal,
    WasmAction,
@@ -497,7 +498,7 @@ pub fn wasm_tab_opened(tab: u64, user: u64) {
    wasm::tabs::opened(tab, user);
 }
 
-/// Sends a press to the wasm button the platform mounted as `id`.
+/// Sends a press to the wasm button or shortcut the platform holds as `id`.
 pub fn wasm_button_pressed(id: u64) {
    wasm::imports::pressed(id);
 }

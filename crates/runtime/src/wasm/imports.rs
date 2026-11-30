@@ -44,6 +44,7 @@ use crate::{
    IconSpec,
    MountSlot,
    Setting,
+   ShortcutSpec,
    Tweak,
    UiRefusal,
    discord::{
@@ -1313,9 +1314,11 @@ static MOUNTS: Mutex<BTreeMap<u64, Mount>> = Mutex::new(BTreeMap::new());
 
 pub struct Node(pub(crate) Arc<Mutex<NodeData>>);
 
-/// A mounted button or an open page, which comes down when dropped.
+/// A mounted button, a held shortcut or an open page, which comes down when
+/// dropped.
 pub enum Mounted {
    Button(u64),
+   Shortcut(u64),
    Page(u64),
 }
 
@@ -1332,6 +1335,12 @@ impl Drop for Mounted {
             lock(&MOUNTS).remove(&id);
             if let Some(platform) = crate::platform() {
                platform.unmount(id);
+            }
+         },
+         Self::Shortcut(id) => {
+            lock(&MOUNTS).remove(&id);
+            if let Some(platform) = crate::platform() {
+               platform.remove_shortcut(id);
             }
          },
          Self::Page(id) => pages::close(id),
@@ -1631,6 +1640,38 @@ impl ui::Host for Guest {
          .table
          .push(Mounted::Button(id))
          .map_err(|_| ui::UiError::NotOnThisPlatform)
+   }
+
+   fn add_shortcut(
+      &mut self,
+      tag: u32,
+      shortcut: ui::Shortcut,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      let key = match shortcut.key.as_bytes() {
+         [key] if key.is_ascii_alphanumeric() => key.to_ascii_uppercase(),
+         _ => return Err(ui::UiError::Invalid),
+      };
+      if !shortcut.ctrl && !shortcut.alt {
+         return Err(ui::UiError::Invalid);
+      }
+      let id = next_id();
+      platform
+         .add_shortcut(id, ShortcutSpec {
+            key,
+            ctrl: shortcut.ctrl,
+            shift: shortcut.shift,
+            alt: shortcut.alt,
+         })
+         .map_err(refusal)?;
+      lock(&MOUNTS).insert(id, Mount {
+         plugin: self.plugin.name.clone(),
+         tag,
+      });
+      self
+         .table
+         .push(Mounted::Shortcut(id))
+         .map_err(|_| ui::UiError::Failed)
    }
 
    fn open_page(

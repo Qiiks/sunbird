@@ -76,6 +76,17 @@ interface ui {
       wrong-kind,
       /// The platform tried and the OS refused, for example a clipboard in use.
       failed,
+      /// An argument the host can't use, like a shortcut without ctrl or alt.
+      invalid,
+   }
+
+   /// A letter or digit `key` held with modifiers. It needs `ctrl` or `alt`, or it would take
+   /// typed text.
+   record shortcut {
+      key: string,
+      ctrl: bool,
+      shift: bool,
+      alt: bool,
    }
 
    /// A node stays on screen while it is in a mounted tree, whether or not the plugin keeps its
@@ -205,6 +216,9 @@ interface ui {
    current-place: func() -> place;
    /// Types `text` at the cursor in the open channel's message box.
    insert-composer: func(text: string) -> result<_, ui-error>;
+   /// Sends `press` to `tag` when `shortcut` is pressed while Discord is focused, which Discord then
+   /// never sees. Desktop only.
+   add-shortcut: func(tag: u32, shortcut: shortcut) -> result<mounted, ui-error>;
    toast: func(text: string);
    /// A banner inside Discord naming the plugin, or a system notification where Discord shows
    /// none. It closes after a few seconds unless `sticky`.

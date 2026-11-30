@@ -85,6 +85,7 @@ use phoenix_runtime::{
    PageSpec,
    Platform,
    Plugin,
+   ShortcutSpec,
    Started,
    Tweak,
    UiRefusal,
@@ -675,6 +676,20 @@ impl Platform for Desktop {
          Some(MountSlot::ServerList) => server_list::remove(&[id]),
          None => {},
       }
+   }
+
+   fn add_shortcut(&self, id: u64, shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
+      shortcuts::hold_wasm(id, phoenix_ui_desktop::Shortcut {
+         key:   shortcut.key,
+         ctrl:  shortcut.ctrl,
+         shift: shortcut.shift,
+         alt:   shortcut.alt,
+      });
+      Ok(())
+   }
+
+   fn remove_shortcut(&self, id: u64) {
+      shortcuts::release_wasm(id);
    }
 
    fn open_page(&self, id: u64, page: &PageSpec) -> Result<(), UiRefusal> {

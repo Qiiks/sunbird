@@ -162,6 +162,15 @@ pub struct WasmDecorator {
    pub title:      String,
 }
 
+/// A letter or digit key, `A`-`Z` or `0`-`9`, held with Ctrl or Alt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShortcutSpec {
+   pub key:   u8,
+   pub ctrl:  bool,
+   pub shift: bool,
+   pub alt:   bool,
+}
+
 /// A wasm plugin's profile tab, as platforms see it.
 #[derive(Clone, Debug)]
 pub struct WasmTab {
@@ -457,6 +466,14 @@ pub trait Platform: Sync {
    fn update_button(&self, _id: u64, _button: &ButtonSpec) {}
 
    fn unmount(&self, _id: u64) {}
+
+   /// Takes `shortcut` from Discord as wasm shortcut `id`. A press reaches
+   /// [`crate::wasm_button_pressed`].
+   fn add_shortcut(&self, _id: u64, _shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn remove_shortcut(&self, _id: u64) {}
 
    /// Opens wasm page `id`. What the user does there reaches
    /// [`crate::wasm_page_event`].
