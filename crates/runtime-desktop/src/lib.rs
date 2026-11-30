@@ -78,6 +78,7 @@ use phoenix_runtime::{
    ChoiceSpec,
    Decoration,
    Error,
+   Here,
    Holding,
    IconSpec,
    Look,
@@ -112,6 +113,7 @@ use phoenix_runtime::{
       Done,
    },
    store::{
+      self,
       Rows,
       StoreError,
    },
@@ -769,6 +771,34 @@ impl Platform for Desktop {
       match picker {
          Picker::Emoji => emoji::unlock_wasm(on),
          Picker::Sticker => sticker::set_wasm(on),
+      }
+   }
+
+   fn here(&self) -> Here {
+      #[derive(serde::Deserialize)]
+      struct Me {
+         id: String,
+      }
+
+      #[derive(serde::Deserialize)]
+      struct Selected {
+         channel_id: String,
+      }
+
+      let Some(database) = phoenix_runtime::state()
+         .and_then(|state| store::database(&state.files_dir()).ok())
+      else {
+         return Here::default();
+      };
+      let meta = |key| store::meta(&database, key).ok().flatten();
+      Here {
+         channel: meta("selected")
+            .and_then(|raw| serde_json::from_str::<Selected>(&raw).ok())
+            .map(|selected| selected.channel_id),
+         guild:   None,
+         me:      meta("me")
+            .and_then(|raw| serde_json::from_str::<Me>(&raw).ok())
+            .map(|me| me.id),
       }
    }
 
