@@ -256,6 +256,17 @@ impl Platform for Mobile {
       let _ = picker::toast(message);
    }
 
+   fn banner(&self, _plugin: &str, title: &str, body: Option<&str>, sticky: bool) {
+      patches::banners::show_banner(
+         title.to_owned(),
+         body.map(str::to_owned),
+         None,
+         None,
+         if sticky { 0 } else { 5000 },
+         patches::banners::BannerAction::None,
+      );
+   }
+
    fn here(&self) -> Here {
       patches::here()
    }

@@ -412,6 +412,10 @@ pub trait Platform: Sync {
 
    fn notify(&self, notice: Notice<'_>);
 
+   /// Shows plugin `plugin`'s banner, closing it after a few seconds unless
+   /// `sticky`.
+   fn banner(&self, _plugin: &str, _title: &str, _body: Option<&str>, _sticky: bool) {}
+
    /// Whether the site's loader updates this install, so site plugins wait
    /// for it.
    fn updates_loader(&self) -> bool {

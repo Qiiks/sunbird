@@ -206,6 +206,9 @@ interface ui {
    /// Types `text` at the cursor in the open channel's message box.
    insert-composer: func(text: string) -> result<_, ui-error>;
    toast: func(text: string);
+   /// A banner inside Discord naming the plugin, or a system notification where Discord shows
+   /// none. It closes after a few seconds unless `sticky`.
+   notify: func(title: string, body: option<string>, sticky: bool);
    copy: func(text: string);
    open-url: func(url: string) -> result<_, ui-error>;
 }

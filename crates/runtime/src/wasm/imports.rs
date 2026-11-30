@@ -1691,6 +1691,12 @@ impl ui::Host for Guest {
       crate::toast(&text);
    }
 
+   fn notify(&mut self, title: String, body: Option<String>, sticky: bool) {
+      if let Some(platform) = crate::platform() {
+         platform.banner(&self.plugin.name, &title, body.as_deref(), sticky);
+      }
+   }
+
    fn copy(&mut self, text: String) {
       if let Some(platform) = crate::platform()
          && let Err(refused) = platform.copy(&text)

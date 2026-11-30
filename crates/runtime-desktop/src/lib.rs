@@ -844,6 +844,20 @@ impl Platform for Desktop {
       phoenix_ui_desktop::toast(message);
    }
 
+   fn banner(&self, plugin: &str, title: &str, body: Option<&str>, sticky: bool) {
+      let shown = notices::show(notices::Notice {
+         source:    plugin.to_owned(),
+         title:     title.to_owned(),
+         body:      body.map(str::to_owned),
+         accent:    None,
+         duration:  (!sticky).then_some(notices::DURATION),
+         pressable: false,
+      });
+      if shown.is_none() {
+         phoenix_ui_desktop::notify(title, body);
+      }
+   }
+
    fn notify(&self, notice: Notice<'_>) {
       match notice {
          Notice::UpdateAvailable(update) => {
