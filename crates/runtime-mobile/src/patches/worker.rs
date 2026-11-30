@@ -12,6 +12,7 @@ use std::sync::{
 };
 
 use phoenix_runtime::{
+   PageEvent,
    js::Engine,
    store,
 };
@@ -38,6 +39,7 @@ use crate::{
    },
    patches::{
       ContributionId,
+      Draft,
       Outcome,
       Patches,
       Place,
@@ -63,6 +65,7 @@ use crate::{
       patches,
       profile,
       targets::Target,
+      tree,
       wasm,
    },
 };
@@ -129,6 +132,22 @@ pub enum Job {
       id:       u32,
       title:    String,
       sections: Vec<PageSection>,
+   },
+   /// Push wasm page `id`, its tree drawn as `root`.
+   OpenTree {
+      id:    u32,
+      title: String,
+      root:  Draft,
+   },
+   /// Draw `root` in place of wasm page `id`'s tree.
+   ReplaceTree {
+      id:   u32,
+      root: Draft,
+   },
+   /// Pass what the user did on wasm page `page` to its plugin.
+   TreeEvent {
+      page:  u32,
+      event: PageEvent,
    },
    /// Pop plugin full-screen page `id`.
    ClosePage(u32),
@@ -260,6 +279,12 @@ pub fn run(job: Job) -> Vec<Op> {
          title,
          sections,
       } => patches().open_page(id, &title, sections),
+      Job::OpenTree { id, title, root } => patches().open_tree(id, &title, root),
+      Job::ReplaceTree { id, root } => patches().replace_tree(id, root),
+      Job::TreeEvent { page, event } => {
+         tree::event(page, event);
+         Vec::new()
+      },
       Job::ClosePage(id) => pages::close(id),
       Job::PagePress { page, index } => callback(|engine| page_press(engine, page, index)),
       Job::RefreshHidden => patches().reconcile_hidden(),

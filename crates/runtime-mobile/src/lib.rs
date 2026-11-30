@@ -53,6 +53,7 @@ use phoenix_runtime::{
    Holding,
    MountSlot,
    Notice,
+   PageSpec,
    Platform,
    Plugin,
    Started,
@@ -377,6 +378,19 @@ impl Platform for Mobile {
 
    fn unmount(&self, id: u64) {
       patches::wasm::unmount(id);
+   }
+
+   fn open_page(&self, id: u64, page: &PageSpec) -> Result<(), UiRefusal> {
+      patches::tree::open(id, page);
+      Ok(())
+   }
+
+   fn update_page(&self, id: u64, page: &PageSpec) {
+      patches::tree::update(id, page);
+   }
+
+   fn close_page(&self, id: u64) {
+      patches::tree::close(id);
    }
 
    fn choose(

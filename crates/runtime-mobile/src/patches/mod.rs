@@ -26,6 +26,7 @@ mod sink;
 mod slots;
 mod tabs;
 pub mod targets;
+pub mod tree;
 mod tints;
 pub mod wasm;
 mod worker;
@@ -301,6 +302,15 @@ enum Handler {
    PageBack(u32),
    /// Action button on a plugin full-screen page.
    PageButton { page: u32, index: u32 },
+   /// A press on node `key` of a wasm plugin's page, a toggle's with the
+   /// state it turns to.
+   Tree {
+      page:   u32,
+      key:    u32,
+      toggle: Option<bool>,
+   },
+   /// A text box on a wasm plugin's page.
+   TreeInput { page: u32, key: u32 },
    /// Tap on an in-app notification banner card.
    BannerPress(u32),
    /// Tap on an in-app notification banner's dismiss button.
@@ -453,6 +463,8 @@ struct Patches {
    banner_queue:   BannerQueue,
    /// Tap actions for currently visible in-app notification banners, by id.
    banner_actions: HashMap<u32, BannerAction>,
+   /// The tree drawn on each open wasm page, by page.
+   trees:          HashMap<u32, pages::Shown>,
 }
 
 static ROOT_ID: AtomicI32 = AtomicI32::new(0);

@@ -82,7 +82,7 @@ fn owner(contribution: ContributionId) -> Option<Owned> {
 }
 
 /// `icon` as a drawable URI. Phones draw no SVG.
-fn uri(icon: Option<&IconSpec>) -> Option<String> {
+pub fn uri(icon: Option<&IconSpec>) -> Option<String> {
    match icon? {
       IconSpec::Mana(name) => {
          let mut snake = String::from("res://ic_mana_");
