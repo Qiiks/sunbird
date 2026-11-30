@@ -59,10 +59,12 @@ pub mod update;
 pub use platform::{
    ButtonSpec,
    Here,
+   Holding,
    IconSpec,
    MountSlot,
    Notice,
    Platform,
+   Tweak,
    UiRefusal,
 };
 

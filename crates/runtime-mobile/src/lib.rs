@@ -48,10 +48,12 @@ use phoenix_runtime::update::{
 use phoenix_runtime::{
    Error,
    Here,
+   Holding,
    Notice,
    Platform,
    Plugin,
    Started,
+   Tweak,
    UiRefusal,
    discord::{
       Authorization,
@@ -249,6 +251,32 @@ impl Platform for Mobile {
 
    fn here(&self) -> Here {
       patches::here()
+   }
+
+   fn take(&self, plugin: &str, tweak: Tweak) -> Result<Holding, UiRefusal> {
+      match tweak {
+         Tweak::NoHaptics => Ok(Holding::Tweak(bridge::disable_haptics(plugin.to_owned()))),
+         Tweak::HideFriendRequestCount
+         | Tweak::HideMessageRequestCount
+         | Tweak::KeepDmCalls
+         | Tweak::NoAfkMove
+         | Tweak::SaveAvatars
+         | Tweak::CollapseChannels
+         | Tweak::StayAfterForward
+         | Tweak::SpotifyKeepPlayingInVoice
+         | Tweak::SpotifyKeepActivityWhenIdle => Err(UiRefusal::NotOnThisPlatform),
+      }
+   }
+
+   fn hide(&self, plugin: &str, id: &str) -> Result<Holding, UiRefusal> {
+      Ok(Holding::Hidden(patches::hidden::hide(plugin.to_owned(), id.to_owned())))
+   }
+
+   fn let_go(&self, holding: Holding) {
+      match holding {
+         Holding::Tweak(id) => bridge::enable_haptics(id),
+         Holding::Hidden(id) => patches::hidden::unhide(id),
+      }
    }
 
    fn copy(&self, text: &str) -> Result<(), UiRefusal> {

@@ -11,6 +11,7 @@ world base {
    import storage;
    import settings;
    import ui;
+   import tweaks;
    import commands;
    export lifecycle;
    export settings-handler;

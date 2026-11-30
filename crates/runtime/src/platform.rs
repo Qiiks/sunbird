@@ -70,6 +70,28 @@ pub enum UiRefusal {
    Failed,
 }
 
+/// A switch that stays on while any plugin holds it.
+#[derive(Clone, Copy, Debug)]
+pub enum Tweak {
+   HideFriendRequestCount,
+   HideMessageRequestCount,
+   KeepDmCalls,
+   NoAfkMove,
+   SaveAvatars,
+   CollapseChannels,
+   StayAfterForward,
+   NoHaptics,
+   SpotifyKeepPlayingInVoice,
+   SpotifyKeepActivityWhenIdle,
+}
+
+/// A hold a platform handed out, which it takes back by the same value.
+#[derive(Clone, Copy, Debug)]
+pub enum Holding {
+   Tweak(u64),
+   Hidden(u64),
+}
+
 /// What the user has open.
 #[derive(Clone, Debug, Default)]
 pub struct Here {
@@ -217,4 +239,16 @@ pub trait Platform: Sync {
    fn open_url(&self, _url: &str) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
+
+   /// Holds `tweak` for plugin `plugin`.
+   fn take(&self, _plugin: &str, _tweak: Tweak) -> Result<Holding, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Hides the views with accessibility id `id` for plugin `plugin`.
+   fn hide(&self, _plugin: &str, _id: &str) -> Result<Holding, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn let_go(&self, _holding: Holding) {}
 }

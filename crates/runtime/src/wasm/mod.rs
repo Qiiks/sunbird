@@ -121,13 +121,14 @@ struct Manifest {
 }
 
 /// One interface a plugin may import, and the grant that allows it.
-const GRANTED: [(&str, Option<Permission>); 15] = [
+const GRANTED: [(&str, Option<Permission>); 16] = [
    ("types", None),
    ("host", None),
    ("log", None),
    ("storage", None),
    ("settings", None),
    ("ui", None),
+   ("tweaks", None),
    ("commands", None),
    ("gateway", Some(Permission::Gateway)),
    ("rewrite", Some(Permission::Rewrite)),

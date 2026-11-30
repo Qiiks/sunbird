@@ -57,23 +57,20 @@ use crate::{
       self,
       RenderedAccessory,
    },
-   avatar_viewer,
-   call_idle::{
-      self,
-      Timer,
-   },
+   call_idle::Timer,
    composer,
    context_menu::{
       self,
       ActionMeta,
    },
-   counts::{
-      self,
-      Count,
-   },
+   counts::Count,
    double_click,
    emoji,
    forward,
+   holds::{
+      self,
+      Hold,
+   },
    icons,
    js::{
       Desktop,
@@ -1343,116 +1340,30 @@ fn profile_sections<'js>(
 
 /// `phoenix.ui.hide`. Desktop knows one id, the composer's gift button.
 fn hide<'js>(ctx: &Ctx<'js>, plugin: &str, id: &str) -> rquickjs::Result<Function<'js>> {
-   static NEXT_HIDE: AtomicU64 = AtomicU64::new(1);
-
-   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-      return noop_handle(ctx);
-   };
-   if id != "composer.gift" || !composer::hide_gift(true) {
+   if id != "composer.gift" {
       return noop_handle(ctx);
    }
-   let hold = NEXT_HIDE.fetch_add(1, Ordering::Relaxed);
-   registry.hides.borrow_mut().push((hold, plugin.to_owned()));
-   Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-         return;
-      };
-      let mut hides = registry.hides.borrow_mut();
-      let before = hides.len();
-      hides.retain(|(held, _)| *held != hold);
-      if hides.len() != before {
-         composer::hide_gift(false);
-      }
-   })
+   hold_handle(ctx, plugin, Hold::HiddenGift)
+}
+
+/// A remover for `hold`, or one that does nothing where this build lacks it.
+fn hold_handle<'js>(ctx: &Ctx<'js>, plugin: &str, hold: Hold) -> rquickjs::Result<Function<'js>> {
+   let Some(id) = holds::take(plugin, hold) else {
+      return noop_handle(ctx);
+   };
+   Function::new(ctx.clone(), move || holds::release(id))
 }
 
 /// `phoenix.ui.collapseChannels`: the channel sidebar stays collapsed while
 /// any plugin holds it.
 fn collapse_channels<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Function<'js>> {
-   static NEXT_COLLAPSE: AtomicU64 = AtomicU64::new(1);
-
-   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-      return noop_handle(ctx);
-   };
-   if !sidebar::collapse(true) {
-      return noop_handle(ctx);
-   }
-   let hold = NEXT_COLLAPSE.fetch_add(1, Ordering::Relaxed);
-   registry
-      .collapses
-      .borrow_mut()
-      .push((hold, plugin.to_owned()));
-   Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-         return;
-      };
-      let mut collapses = registry.collapses.borrow_mut();
-      let before = collapses.len();
-      collapses.retain(|(held, _)| *held != hold);
-      if collapses.len() != before {
-         sidebar::collapse(false);
-      }
-   })
+   hold_handle(ctx, plugin, Hold::CollapsedChannels)
 }
 
 /// `phoenix.ui.stayAfterForward`: forwarding to one destination stays in the
 /// current channel while any plugin holds it.
 fn stay_after_forward<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Function<'js>> {
-   static NEXT_STAY: AtomicU64 = AtomicU64::new(1);
-
-   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-      return noop_handle(ctx);
-   };
-   if !forward::acquire() {
-      return noop_handle(ctx);
-   }
-   let hold = NEXT_STAY.fetch_add(1, Ordering::Relaxed);
-   registry
-      .forward_stays
-      .borrow_mut()
-      .push((hold, plugin.to_owned()));
-   Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-         return;
-      };
-      let mut stays = registry.forward_stays.borrow_mut();
-      let before = stays.len();
-      stays.retain(|(held, _)| *held != hold);
-      if stays.len() != before {
-         forward::release();
-      }
-   })
-}
-
-fn hold_spotify<'js>(
-   ctx: &Ctx<'js>,
-   plugin: &str,
-   tweak: Tweak,
-) -> rquickjs::Result<Function<'js>> {
-   static NEXT_HOLD: AtomicU64 = AtomicU64::new(1);
-
-   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-      return noop_handle(ctx);
-   };
-   if !spotify::acquire(tweak) {
-      return noop_handle(ctx);
-   }
-   let hold = NEXT_HOLD.fetch_add(1, Ordering::Relaxed);
-   registry
-      .spotify
-      .borrow_mut()
-      .push((hold, plugin.to_owned(), tweak));
-   Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-         return;
-      };
-      let mut holds = registry.spotify.borrow_mut();
-      let before = holds.len();
-      holds.retain(|&(held, ..)| held != hold);
-      if holds.len() != before {
-         spotify::release(tweak);
-      }
-   })
+   hold_handle(ctx, plugin, Hold::StayAfterForward)
 }
 
 fn spotify_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>> {
@@ -1466,7 +1377,7 @@ fn spotify_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<
          object.set(
             name,
             Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-               hold_spotify(&ctx, &owner, tweak)
+               hold_handle(&ctx, &owner, Hold::Spotify(tweak))
             })?,
          )?;
       }
@@ -2739,29 +2650,13 @@ pub fn pick_sticker(engine: &Engine, sticker_id: u64, channel_id: u64) -> bool {
 
 /// `phoenix.ui.hideCount`, until the returned remover runs.
 fn hide_count<'js>(ctx: &Ctx<'js>, plugin: &str, name: &str) -> rquickjs::Result<Function<'js>> {
-   static NEXT_HIDE: AtomicU64 = AtomicU64::new(1);
-
    let count = name.parse::<Count>().map_err(|()| {
       Exception::throw_type(
          ctx,
          &format!("unknown count {name:?}, expected \"friendRequests\" or \"messageRequests\""),
       )
    })?;
-   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-      return noop_handle(ctx);
-   };
-   let hold = NEXT_HIDE.fetch_add(1, Ordering::Relaxed);
-   let mut hidden = registry.hidden_counts.borrow_mut();
-   hidden.push((hold, plugin.to_owned(), count));
-   counts::hide(hidden.iter().map(|&(.., count)| count));
-   Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-         return;
-      };
-      let mut hidden = registry.hidden_counts.borrow_mut();
-      hidden.retain(|&(held, ..)| held != hold);
-      counts::hide(hidden.iter().map(|&(.., count)| count));
-   })
+   hold_handle(ctx, plugin, Hold::HiddenCount(count))
 }
 
 /// `phoenix.ui.disableCallIdle`, until the returned remover runs.
@@ -2770,54 +2665,19 @@ fn disable_call_idle<'js>(
    plugin: &str,
    name: &str,
 ) -> rquickjs::Result<Function<'js>> {
-   static NEXT_HOLD: AtomicU64 = AtomicU64::new(1);
-
    let timer = name.parse::<Timer>().map_err(|()| {
       Exception::throw_type(
          ctx,
          &format!("unknown call idle timer {name:?}, expected \"dmCall\" or \"guildAfk\""),
       )
    })?;
-   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-      return noop_handle(ctx);
-   };
-   let hold = NEXT_HOLD.fetch_add(1, Ordering::Relaxed);
-   let mut off = registry.idle_off.borrow_mut();
-   off.push((hold, plugin.to_owned(), timer));
-   call_idle::turn_off(off.iter().map(|&(.., timer)| timer));
-   Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-         return;
-      };
-      let mut off = registry.idle_off.borrow_mut();
-      off.retain(|&(held, ..)| held != hold);
-      call_idle::turn_off(off.iter().map(|&(.., timer)| timer));
-   })
+   hold_handle(ctx, plugin, Hold::CallIdleOff(timer))
 }
 
 /// `phoenix.ui.unlockAvatarViewer`: avatars open with copy and save while any
 /// plugin holds it. Where the viewer was not hooked, the handle does nothing.
 fn unlock_avatar_viewer<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Function<'js>> {
-   static NEXT_UNLOCK: AtomicU64 = AtomicU64::new(1);
-
-   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-      return noop_handle(ctx);
-   };
-   if !avatar_viewer::ready() {
-      return noop_handle(ctx);
-   }
-   let hold = NEXT_UNLOCK.fetch_add(1, Ordering::Relaxed);
-   let mut unlocks = registry.avatar_unlocks.borrow_mut();
-   unlocks.push((hold, plugin.to_owned()));
-   avatar_viewer::unlock(true);
-   Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-         return;
-      };
-      let mut unlocks = registry.avatar_unlocks.borrow_mut();
-      unlocks.retain(|&(held, _)| held != hold);
-      avatar_viewer::unlock(!unlocks.is_empty());
-   })
+   hold_handle(ctx, plugin, Hold::AvatarViewer)
 }
 
 pub fn on_send<'js>(

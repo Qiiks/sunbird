@@ -33,7 +33,7 @@ use wasmtime::component::{
    Resource,
 };
 
-use super::{
+use crate::wasm::{
    Guest,
    OWNED,
    Plugin,
@@ -55,6 +55,7 @@ use super::{
          rewrite,
          settings,
          storage,
+         tweaks,
          types::{
             self,
             Icon,
@@ -70,9 +71,11 @@ use crate::{
    Choice,
    Chosen,
    Control,
+   Holding,
    IconSpec,
    MountSlot,
    Setting,
+   Tweak,
    UiRefusal,
    discord::{
       RequestAction,
@@ -1177,6 +1180,63 @@ impl Drop for Mounted {
       if let Some(platform) = crate::platform() {
          platform.unmount(self.id);
       }
+   }
+}
+
+/// A [`tweaks`] switch or hidden view a plugin holds.
+pub struct Held(Holding);
+
+impl Drop for Held {
+   fn drop(&mut self) {
+      if let Some(platform) = crate::platform() {
+         platform.let_go(self.0);
+      }
+   }
+}
+
+impl tweaks::Host for Guest {
+   fn take(&mut self, tweak: tweaks::Tweak) -> Result<Resource<Held>, ui::UiError> {
+      let tweak = match tweak {
+         tweaks::Tweak::HideFriendRequestCount => Tweak::HideFriendRequestCount,
+         tweaks::Tweak::HideMessageRequestCount => Tweak::HideMessageRequestCount,
+         tweaks::Tweak::KeepDmCalls => Tweak::KeepDmCalls,
+         tweaks::Tweak::NoAfkMove => Tweak::NoAfkMove,
+         tweaks::Tweak::SaveAvatars => Tweak::SaveAvatars,
+         tweaks::Tweak::CollapseChannels => Tweak::CollapseChannels,
+         tweaks::Tweak::StayAfterForward => Tweak::StayAfterForward,
+         tweaks::Tweak::NoHaptics => Tweak::NoHaptics,
+         tweaks::Tweak::SpotifyKeepPlayingInVoice => Tweak::SpotifyKeepPlayingInVoice,
+         tweaks::Tweak::SpotifyKeepActivityWhenIdle => Tweak::SpotifyKeepActivityWhenIdle,
+      };
+      let holding = crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .take(&self.plugin.name, tweak)
+         .map_err(refusal)?;
+      Ok(self.held(holding))
+   }
+
+   fn hide(&mut self, id: String) -> Result<Resource<Held>, ui::UiError> {
+      let holding = crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .hide(&self.plugin.name, &id)
+         .map_err(refusal)?;
+      Ok(self.held(holding))
+   }
+}
+
+impl tweaks::HostHeld for Guest {
+   fn drop(&mut self, held: Resource<Held>) -> wasmtime::Result<()> {
+      self.table.delete(held)?;
+      Ok(())
+   }
+}
+
+impl Guest {
+   fn held(&mut self, holding: Holding) -> Resource<Held> {
+      self
+         .table
+         .push(Held(holding))
+         .expect("a fresh table entry fits")
    }
 }
 

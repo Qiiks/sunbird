@@ -28,6 +28,7 @@ mod gpui_font;
 mod gpui_theme;
 mod headers;
 mod health;
+mod holds;
 mod icons;
 mod js;
 mod located;
@@ -72,12 +73,14 @@ use phoenix_hook::image::Image;
 use phoenix_runtime::{
    ButtonSpec,
    Error,
+   Holding,
    IconSpec,
    MountSlot,
    Notice,
    Platform,
    Plugin,
    Started,
+   Tweak,
    UiRefusal,
    discord::{
       Authorization,
@@ -104,7 +107,12 @@ use rquickjs::{
    Object,
 };
 
-use crate::composer::buttons;
+use crate::{
+   call_idle::Timer,
+   composer::buttons,
+   counts::Count,
+   holds::Hold,
+};
 use crate::os::{
    DesktopOs,
    Os,
@@ -601,6 +609,39 @@ impl Platform for Desktop {
 
    fn unmount(&self, id: u64) {
       buttons::remove(&[id]);
+   }
+
+   fn take(&self, plugin: &str, tweak: Tweak) -> Result<Holding, UiRefusal> {
+      let hold = match tweak {
+         Tweak::HideFriendRequestCount => Hold::HiddenCount(Count::FriendRequests),
+         Tweak::HideMessageRequestCount => Hold::HiddenCount(Count::MessageRequests),
+         Tweak::KeepDmCalls => Hold::CallIdleOff(Timer::DmCall),
+         Tweak::NoAfkMove => Hold::CallIdleOff(Timer::GuildAfk),
+         Tweak::SaveAvatars => Hold::AvatarViewer,
+         Tweak::CollapseChannels => Hold::CollapsedChannels,
+         Tweak::StayAfterForward => Hold::StayAfterForward,
+         Tweak::SpotifyKeepPlayingInVoice => Hold::Spotify(spotify::Tweak::NoAutoPause),
+         Tweak::SpotifyKeepActivityWhenIdle => Hold::Spotify(spotify::Tweak::IdleActivity),
+         Tweak::NoHaptics => return Err(UiRefusal::NotOnThisPlatform),
+      };
+      holds::take(plugin, hold)
+         .map(Holding::Tweak)
+         .ok_or(UiRefusal::NotFoundInThisBuild)
+   }
+
+   fn hide(&self, plugin: &str, id: &str) -> Result<Holding, UiRefusal> {
+      if id != "composer.gift" {
+         return Err(UiRefusal::NotOnThisPlatform);
+      }
+      holds::take(plugin, Hold::HiddenGift)
+         .map(Holding::Hidden)
+         .ok_or(UiRefusal::NotFoundInThisBuild)
+   }
+
+   fn let_go(&self, holding: Holding) {
+      match holding {
+         Holding::Tweak(id) | Holding::Hidden(id) => holds::release(id),
+      }
    }
 
    fn copy(&self, text: &str) -> Result<(), UiRefusal> {
