@@ -443,6 +443,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "show-timeout-duration"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sunbird-sdk",
+ "talc",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "silent-message-toggle"
 version = "1.1.0"
 dependencies = [
@@ -519,6 +530,15 @@ checksum = "53f8ad14fa1c1b8635114abf9721076fe1e869572a5f26a52690f407292c80dc"
 dependencies = [
  "allocator-api2",
  "lock_api",
+]
+
+[[package]]
+name = "taptap"
+version = "1.2.0"
+dependencies = [
+ "sunbird-sdk",
+ "talc",
+ "wit-bindgen",
 ]
 
 [[package]]
