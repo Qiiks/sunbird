@@ -520,11 +520,9 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
    ];
-   let known = std::iter::once("init")
-      .chain(
-         all.iter()
-            .flat_map(|handler| handler.methods.iter().copied()),
-      )
+   let known = ["init", "deferred"]
+      .into_iter()
+      .chain(all.iter().flat_map(|handler| handler.methods.iter().copied()))
       .collect::<Vec<_>>();
    if let Some(unknown) = implemented
       .iter()
@@ -650,6 +648,9 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
             Ok(())
          }
 
+         /// Runs what `host::defer(tag, id)` asked for.
+         async fn deferred(_tag: Tag, _id: u64) {}
+
          #(#items)*
       }
 
@@ -667,6 +668,12 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
             }
             #define
             <#ty as Plugin>::init().await
+         }
+
+         async fn deferred(tag: u32, id: u64) {
+            if let Ok(tag) = Tag::try_from(tag) {
+               <#ty as Plugin>::deferred(tag, id).await;
+            }
          }
       }
 

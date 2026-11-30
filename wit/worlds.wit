@@ -1,7 +1,11 @@
 package sunbird:plugin@0.1.0;
 
 interface lifecycle {
+   use types.{snowflake};
+
    init: async func() -> result<_, string>;
+   /// What `host.defer` asked for.
+   deferred: async func(tag: u32, id: snowflake);
 }
 
 /// Every plugin. A plugin adds a grant by including its world, so its imports are its grants.

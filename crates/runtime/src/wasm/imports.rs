@@ -140,6 +140,15 @@ impl host::Host for Guest {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
          })
    }
+
+   fn defer(&mut self, tag: u32, id: u64) {
+      let Some(plugin) = wasm_host().and_then(|host| host.plugin(&self.plugin.name)) else {
+         return;
+      };
+      plugin.run(Box::new(move |accessor, exports| {
+         Box::pin(async move { exports.lifecycle.call_deferred(accessor, tag, id).await })
+      }));
+   }
 }
 
 impl<T: Send> host::HostWithStore<T> for HasSelf<Guest> {
