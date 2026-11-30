@@ -56,6 +56,7 @@ mod toolbar;
 mod user_panel;
 
 use std::{
+   collections::HashMap,
    ffi::c_void,
    path::{
       Path,
@@ -63,6 +64,7 @@ use std::{
    },
    sync::{
       Arc,
+      LazyLock,
       Mutex,
       PoisonError,
    },
@@ -123,6 +125,9 @@ use crate::os::{
 };
 
 struct Desktop;
+
+/// The slot each mounted wasm button is drawn in, by its id.
+static MOUNTED: LazyLock<Mutex<HashMap<u64, MountSlot>>> = LazyLock::new(Mutex::default);
 
 /// A `POST /ui/choose` or `POST /ui/sheet` body.
 #[derive(serde::Deserialize)]
@@ -586,12 +591,18 @@ impl Platform for Desktop {
       id: u64,
       button: &ButtonSpec,
    ) -> Result<(), UiRefusal> {
-      let MountSlot::ComposerActions = slot else {
-         return Err(UiRefusal::NotOnThisPlatform);
+      let drawn = match slot {
+         MountSlot::ComposerActions => buttons::hooked(),
+         MountSlot::HeaderActions => toolbar::ready(),
+         MountSlot::ServerList => server_list::ready(),
       };
-      if !buttons::hooked() {
+      if !drawn {
          return Err(UiRefusal::NotFoundInThisBuild);
       }
+      MOUNTED
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .insert(id, slot);
       self.update_button(id, button);
       Ok(())
    }
@@ -599,20 +610,53 @@ impl Platform for Desktop {
    fn update_button(&self, id: u64, button: &ButtonSpec) {
       const ACCENT: u32 = 0xFF58_65F2;
 
-      let icon = match &button.icon {
-         Some(IconSpec::Svg(svg)) => icons::register(svg),
-         Some(IconSpec::Mana(_) | IconSpec::Url(_)) | None => None,
-      };
-      buttons::set(buttons::Button {
-         id,
-         label: button.label.clone(),
-         tint: button.active.then_some(ACCENT),
-         icon,
-      });
+      let slot = MOUNTED
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .get(&id)
+         .copied();
+      let label = button.label.clone();
+      match slot {
+         Some(MountSlot::ComposerActions) => {
+            let icon = match &button.icon {
+               Some(IconSpec::Svg(svg)) => icons::register(svg),
+               Some(IconSpec::Mana(_) | IconSpec::Url(_)) | None => None,
+            };
+            buttons::set(buttons::Button {
+               id,
+               label,
+               tint: button.active.then_some(ACCENT),
+               icon,
+            });
+         },
+         Some(MountSlot::HeaderActions) => {
+            let name = match &button.icon {
+               Some(IconSpec::Mana(name)) => Some(name.as_str()),
+               Some(IconSpec::Svg(_) | IconSpec::Url(_)) | None => None,
+            };
+            // The toolbar draws only Mana icons, so anything else shows the
+            // plugin glyph.
+            let icon = context_menu::map_icon(name).or_else(|| context_menu::map_icon(None));
+            if let Some(icon) = icon {
+               toolbar::set(id, icon, label, 0);
+            }
+         },
+         Some(MountSlot::ServerList) => server_list::set(server_list::Button { id, label }),
+         None => {},
+      }
    }
 
    fn unmount(&self, id: u64) {
-      buttons::remove(&[id]);
+      let slot = MOUNTED
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .remove(&id);
+      match slot {
+         Some(MountSlot::ComposerActions) => buttons::remove(&[id]),
+         Some(MountSlot::HeaderActions) => toolbar::remove(id),
+         Some(MountSlot::ServerList) => server_list::remove(&[id]),
+         None => {},
+      }
    }
 
    fn take(&self, plugin: &str, tweak: Tweak) -> Result<Holding, UiRefusal> {
