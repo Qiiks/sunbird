@@ -46,15 +46,19 @@ use phoenix_runtime::update::{
    Update,
 };
 use phoenix_runtime::{
+   ButtonSpec,
+   ChoiceSpec,
    Error,
    Here,
    Holding,
+   MountSlot,
    Notice,
    Platform,
    Plugin,
    Started,
    Tweak,
    UiRefusal,
+   WasmAction,
    WasmDecorator,
    discord::{
       Authorization,
@@ -357,15 +361,50 @@ impl Platform for Mobile {
       debug::ROUTES
    }
 
+   fn mount_button(
+      &self,
+      plugin: &str,
+      slot: MountSlot,
+      id: u64,
+      button: &ButtonSpec,
+   ) -> Result<(), UiRefusal> {
+      patches::wasm::mount_button(plugin, slot, id, button)
+   }
+
+   fn update_button(&self, id: u64, button: &ButtonSpec) {
+      patches::wasm::update_mounted(id, button);
+   }
+
+   fn unmount(&self, id: u64) {
+      patches::wasm::unmount(id);
+   }
+
+   fn choose(
+      &self,
+      title: Option<&str>,
+      message: Option<&str>,
+      options: &[ChoiceSpec],
+   ) -> Result<Option<u32>, UiRefusal> {
+      patches::wasm::choose(title, message, options)
+   }
+
+   fn action_added(&self, action: &WasmAction) {
+      patches::wasm::action_added(action);
+   }
+
+   fn action_removed(&self, action: &WasmAction) {
+      patches::wasm::action_removed(action);
+   }
+
    fn decorator_added(&self, decorator: &WasmDecorator) {
-      patches::decorators::added(decorator);
+      patches::wasm::decorator_added(decorator);
    }
 
    fn decorator_removed(&self, decorator: &WasmDecorator) {
-      patches::decorators::removed(decorator);
+      patches::wasm::decorator_removed(decorator);
    }
 
    fn redecorate(&self, decorator: &WasmDecorator, id: Option<u64>) {
-      patches::decorators::redecorate(decorator, id);
+      patches::wasm::redecorate(decorator, id);
    }
 }

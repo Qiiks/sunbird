@@ -534,6 +534,14 @@ pub fn wasm_action_visible(action: u64, message: &str) -> bool {
    }
 }
 
+/// Sends a press to the wasm button the platform mounted as `id`.
+pub fn wasm_button_pressed(id: u64) {
+   #[cfg(not(target_os = "ios"))]
+   wasm::imports::pressed(id);
+   #[cfg(target_os = "ios")]
+   let _ = id;
+}
+
 /// Runs wasm action `action` on `message`, or its submenu row `child`.
 pub fn wasm_action_press(action: u64, child: Option<u32>, message: &str) {
    #[cfg(not(target_os = "ios"))]

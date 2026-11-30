@@ -39,7 +39,6 @@ use crate::{
    patches::{
       ContributionId,
       Outcome,
-      decorators,
       Patches,
       Place,
       RESULTS_CAP,
@@ -64,6 +63,7 @@ use crate::{
       patches,
       profile,
       targets::Target,
+      wasm,
    },
 };
 
@@ -274,12 +274,7 @@ pub fn run(job: Job) -> Vec<Op> {
       Job::Evaluated(contribution, place, outcome) => {
          patches().evaluated(contribution, place, outcome)
       },
-      Job::Press(contribution, place) => {
-         let context = press_context(&place);
-         callback(|engine| {
-            ui_press(engine, contribution, &context);
-         })
-      },
+      Job::Press(contribution, place) => press(contribution, &place),
       Job::Suggest => patches().suggested(),
       Job::Pick { input, name } => patches().pick(input, &name),
       Job::Submit { input, text, frame } => commands::submit(input, &text, &frame),
@@ -339,6 +334,17 @@ fn callback(call: impl FnOnce(&Engine)) -> Vec<Op> {
    Vec::new()
 }
 
+/// Runs `contribution`'s press in the engine that owns it.
+fn press(contribution: ContributionId, place: &Place) -> Vec<Op> {
+   let context = press_context(place);
+   if wasm::press(contribution, context.message.as_deref()) {
+      return Vec::new();
+   }
+   callback(|engine| {
+      ui_press(engine, contribution, &context);
+   })
+}
+
 fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
    let target = patches()
       .contributions
@@ -367,11 +373,14 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
          message:         None,
       }
    };
-   let wasm = match &place {
-      Place::Message(id) => decorators::render(contribution, id),
+   let owned = match &place {
+      _ if target == Some(Target::Action) => {
+         wasm::visible(contribution, context.message.as_deref())
+      },
+      Place::Message(id) => wasm::render(contribution, id),
       _ => None,
    };
-   let outcome = wasm.or_else(|| {
+   let outcome = owned.or_else(|| {
       phoenix_runtime::engine()
          .and_then(|engine| ui_evaluate(&engine, contribution, &place, &context))
    });
@@ -401,7 +410,7 @@ fn decorate(contribution: ContributionId, place: Place) -> Vec<Op> {
    let Some(user) = user else {
       return patches().evaluated(contribution, place, Outcome::Text(None));
    };
-   if let Some(outcome) = decorators::render(contribution, &user) {
+   if let Some(outcome) = wasm::render(contribution, &user) {
       return patches().evaluated(contribution, place, outcome);
    }
    let context = UiContext {

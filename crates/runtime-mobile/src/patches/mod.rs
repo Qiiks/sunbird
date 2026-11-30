@@ -13,7 +13,6 @@
 mod aids;
 pub mod banners;
 pub mod commands;
-pub mod decorators;
 mod emoji;
 pub mod events;
 pub mod hidden;
@@ -28,6 +27,7 @@ mod slots;
 mod tabs;
 pub mod targets;
 mod tints;
+pub mod wasm;
 mod worker;
 
 use std::{
