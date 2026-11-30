@@ -408,7 +408,7 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
       _ if target == Some(Target::Action) => {
          wasm::visible(contribution, context.message.as_deref())
       },
-      Place::Message(id) => wasm::render(contribution, id),
+      Place::Message(id) | Place::User(Some(id)) => wasm::render(contribution, id),
       _ => None,
    };
    let outcome = owned.or_else(|| {

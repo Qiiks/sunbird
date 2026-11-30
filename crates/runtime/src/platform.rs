@@ -102,6 +102,8 @@ pub enum Decoration {
    ChannelEnd,
    /// A row of a server's tooltip, by server id.
    ServerTooltip,
+   /// A titled section on phone profiles, by user id.
+   ProfileSection,
 }
 
 /// An icon a decoration draws, filled with `color` (32-bit ARGB). Phones show
@@ -156,6 +158,8 @@ pub struct WasmDecorator {
    pub plugin:     String,
    pub decoration: Decoration,
    pub priority:   i32,
+   /// A profile section's heading, empty at other decorations.
+   pub title:      String,
 }
 
 /// A wasm plugin's profile tab, as platforms see it.

@@ -35,7 +35,7 @@ struct Registration {
 static REGISTRATIONS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
 /// Registrations per [`Decoration`], read on Discord's render paths without
 /// the lock.
-static COUNTS: [AtomicUsize; 7] = [const { AtomicUsize::new(0) }; 7];
+static COUNTS: [AtomicUsize; 8] = [const { AtomicUsize::new(0) }; 8];
 
 const fn slot(decoration: Decoration) -> usize {
    match decoration {
@@ -46,6 +46,7 @@ const fn slot(decoration: Decoration) -> usize {
       Decoration::ChannelStart => 4,
       Decoration::ChannelEnd => 5,
       Decoration::ServerTooltip => 6,
+      Decoration::ProfileSection => 7,
    }
 }
 
@@ -80,16 +81,18 @@ impl Guest {
    pub(crate) fn add_decorator(
       &mut self,
       tag: u32,
-      decoration: ui::Decoration,
+      decoration: Decoration,
       priority: i32,
+      title: String,
    ) -> Result<Resource<Decorator>, ui::UiError> {
       static NEXT: AtomicU64 = AtomicU64::new(1);
       let id = NEXT.fetch_add(1, Ordering::Relaxed);
       let decorator = WasmDecorator {
          id,
          plugin: self.plugin.name.clone(),
-         decoration: Decoration::from(decoration),
+         decoration,
          priority,
+         title,
       };
       let resource = self
          .table

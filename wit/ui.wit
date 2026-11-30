@@ -193,6 +193,9 @@ interface ui {
    decorate: func(tag: u32, where: decoration, priority: s32) -> result<decorator, ui-error>;
    add-message-action: func(tag: u32, action: message-action) -> result<action, ui-error>;
    add-profile-tab: func(tag: u32, title: string, priority: s32) -> result<profile-tab, ui-error>;
+   /// A section headed `title` on phone profiles, drawn through `ui-handler.render` per user id.
+   /// Desktop draws none.
+   add-profile-section: func(tag: u32, title: string, priority: s32) -> result<decorator, ui-error>;
    /// Without `message`, a list of `options` like Discord's message menu. With it, a dialog
    /// with the text and up to three buttons, the first the main one. The index picked, or
    /// `none` when dismissed.

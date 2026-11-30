@@ -39,6 +39,7 @@ use crate::{
    Choice,
    Chosen,
    Control,
+   Decoration,
    Holding,
    IconSpec,
    MountSlot,
@@ -1646,7 +1647,16 @@ impl ui::Host for Guest {
       decoration: ui::Decoration,
       priority: i32,
    ) -> Result<Resource<crate::wasm::decorations::Decorator>, ui::UiError> {
-      self.add_decorator(tag, decoration, priority)
+      self.add_decorator(tag, decoration.into(), priority, String::new())
+   }
+
+   fn add_profile_section(
+      &mut self,
+      tag: u32,
+      title: String,
+      priority: i32,
+   ) -> Result<Resource<crate::wasm::decorations::Decorator>, ui::UiError> {
+      self.add_decorator(tag, Decoration::ProfileSection, priority, title)
    }
 
    fn add_profile_tab(

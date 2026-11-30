@@ -75,7 +75,10 @@ impl Place {
          Decoration::MemberName => Some(Self::Members),
          Decoration::AuthorName => Some(Self::Headers),
          Decoration::ChannelStart | Decoration::ChannelEnd => Some(Self::Channels),
-         Decoration::MessageContent | Decoration::MessageHeader | Decoration::ServerTooltip => None,
+         Decoration::MessageContent
+         | Decoration::MessageHeader
+         | Decoration::ServerTooltip
+         | Decoration::ProfileSection => None,
       }
    }
 

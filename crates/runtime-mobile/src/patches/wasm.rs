@@ -124,6 +124,7 @@ const fn decorated(decoration: Decoration) -> Option<Target> {
       Decoration::MessageHeader => Some(Target::Timestamp),
       Decoration::MemberName => Some(Target::Member),
       Decoration::AuthorName => Some(Target::Author),
+      Decoration::ProfileSection => Some(Target::Profile),
       Decoration::ChannelStart | Decoration::ChannelEnd | Decoration::ServerTooltip => None,
    }
 }
@@ -136,7 +137,7 @@ pub fn decorator_added(decorator: &WasmDecorator) {
       id: ContributionId::next(),
       plugin: decorator.plugin.clone(),
       target,
-      label: String::new(),
+      label: decorator.title.clone(),
       icon: None,
       tint: None,
       danger: false,
@@ -157,7 +158,10 @@ pub fn redecorate(decorator: &WasmDecorator, item: Option<u64>) {
       return;
    };
    match (decorator.decoration, item) {
-      (Decoration::MemberName | Decoration::AuthorName, Some(user)) => {
+      (
+         Decoration::MemberName | Decoration::AuthorName | Decoration::ProfileSection,
+         Some(user),
+      ) => {
          update_user(id, &user.to_string());
       },
       (_, item) => update(id, item.map(|message| Place::Message(message.to_string()))),
