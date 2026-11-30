@@ -361,14 +361,16 @@ impl Plugin for BlurNsfw {
          guild:   None,
          author:  None,
       };
-      let hooks = vec![
+      let mut hooks = vec![
          intercept(Hook::MessageCreate.into(), Event::MessageCreate, all)?,
          intercept(Hook::MessageUpdate.into(), Event::MessageUpdate, all)?,
-         subscribe(Hook::Ready.into(), Event::Ready, all)?,
          subscribe(Hook::GuildCreate.into(), Event::GuildCreate, all)?,
-         subscribe_raw(Hook::ChannelCreate.into(), "channelCreate", all)?,
-         subscribe_raw(Hook::ChannelUpdate.into(), "channelUpdate", all)?,
+         subscribe_raw(Hook::ChannelCreate.into(), "CHANNEL_CREATE", all)?,
+         subscribe_raw(Hook::ChannelUpdate.into(), "CHANNEL_UPDATE", all)?,
       ];
+      // Mobile Phoenix never passes READY through the gateway, and the
+      // channel cache read below covers it there.
+      hooks.extend(subscribe(Hook::Ready.into(), Event::Ready, all).ok());
       HOOKS.set(hooks);
 
       let responses = vec![
