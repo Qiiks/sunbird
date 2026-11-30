@@ -6,14 +6,6 @@ use std::{
    },
 };
 
-use serde::{
-   Deserialize,
-   Serialize,
-};
-use serde_json::{
-   Value,
-   json,
-};
 use sunbird::plugin::{
    discord::{
       Endpoint,
@@ -32,6 +24,7 @@ use sunbird::plugin::{
       Method as HttpMethod,
       Request as HttpRequest,
    },
+   json::Value,
    log::{
       Level,
       write,
@@ -97,13 +90,13 @@ const PROVIDER_NAMES: [(&str, &str); 17] = [
    ("bunny", "Bunny"),
 ];
 
-#[derive(Deserialize, Serialize)]
+#[derive(sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
 struct BadgeEntry {
-   #[serde(rename = "mod", skip_serializing_if = "Option::is_none")]
+   #[json(rename = "mod", skip_if_none)]
    mod_name: Option<String>,
-   #[serde(skip_serializing_if = "Option::is_none")]
+   #[json(skip_if_none)]
    badge:    Option<String>,
-   #[serde(skip_serializing_if = "Option::is_none")]
+   #[json(skip_if_none)]
    tooltip:  Option<String>,
 }
 
@@ -234,6 +227,43 @@ fn parse_badges(entries: &[BadgeEntry], badge_vault: bool) -> Vec<Badge> {
    badges
 }
 
+#[derive(sunbird_sdk::ToJson)]
+struct ProfileBadge {
+   id:              String,
+   description:     String,
+   icon:            String,
+   simple_icon_url: String,
+}
+
+#[derive(sunbird_sdk::ToJson)]
+struct BadgesEntry {
+   badge_id:                  u64,
+   name:                      String,
+   description:               String,
+   rarity:                    u32,
+   simple_icon_url:           String,
+   simple_icon_raster_url:    String,
+   complex_icon_static_url:   String,
+   is_earnable:               bool,
+   owned:                     bool,
+   hidden:                    bool,
+   #[json(skip_if_none)]
+   info_label:                Option<String>,
+   #[json(skip_if_none)]
+   complex_icon_animated_url: Option<String>,
+}
+
+/// Builds the `badges` array, injected first, then whatever `data` already has.
+fn injected_badges(data: &mut Value, injected: Vec<String>) -> String {
+   let mut items = injected;
+   if let Some(existing) = data.get("badges") {
+      items.extend(existing.items().into_iter().map(|item| item.to_text()));
+   }
+   let array = format!("[{}]", items.join(","));
+   let _ = data.set("badges", &array);
+   data.to_text()
+}
+
 fn role_badge(name: &str) -> bool {
    let lower = name.to_ascii_lowercase();
    for term in [
@@ -264,13 +294,13 @@ fn role_badge(name: &str) -> bool {
    false
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
 struct Cache {
    at:    u64,
    users: BTreeMap<String, Vec<BadgeEntry>>,
 }
 
-#[derive(Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct ApiResponse {
    users: BTreeMap<String, Vec<BadgeEntry>>,
 }
@@ -295,7 +325,7 @@ fn read_cache() {
    let Some(json) = storage::get(CACHE_KEY) else {
       return;
    };
-   let Ok(cached) = serde_json::from_str::<Cache>(&json) else {
+   let Some(cached) = Cache::parse(&json) else {
       return;
    };
    if cached.users.is_empty() {
@@ -323,7 +353,8 @@ async fn refresh_users() {
       STATE.with_borrow_mut(|state| state.refresh_at = now() + RETRY_DELAY);
       return;
    }
-   let Ok(body) = serde_json::from_slice::<ApiResponse>(&response.body) else {
+   let body = String::from_utf8_lossy(&response.body);
+   let Some(body) = ApiResponse::parse(&body) else {
       STATE.with_borrow_mut(|state| state.refresh_at = now() + RETRY_DELAY);
       return;
    };
@@ -335,16 +366,12 @@ async fn refresh_users() {
       at:    now(),
       users: body.users,
    };
-   match serde_json::to_string(&cache) {
-      Ok(saved) => {
-         if let Err(err) = storage::set(CACHE_KEY, &saved) {
-            write(
-               Level::Warn,
-               &format!("saving the badge cache: {}", err.name()),
-            );
-         }
-      },
-      Err(err) => write(Level::Warn, &format!("saving the badge cache: {err}")),
+   let saved = cache.to_json();
+   if let Err(err) = storage::set(CACHE_KEY, &saved) {
+      write(
+         Level::Warn,
+         &format!("saving the badge cache: {}", err.name()),
+      );
    }
    STATE.with_borrow_mut(|state| {
       state.users = cache.users;
@@ -436,38 +463,31 @@ impl Plugin for GlobalBadges {
             if !(200..300).contains(&status) {
                return None;
             }
-            let Ok(mut data) = serde_json::from_str::<Value>(&text) else {
+            let Some(mut data) = Value::parse(&text) else {
                return None;
             };
-            if !data.is_object() {
+            if data.kind() != sunbird::plugin::json::Kind::Object {
                return None;
             }
             let extra = badges_for(&id);
             if extra.is_empty() {
                return None;
             }
-            let existing = data
-               .get("badges")
-               .and_then(Value::as_array)
-               .cloned()
-               .unwrap_or_default();
             let injected = extra
                .iter()
                .map(|badge| {
-                  json!({
-                     "id": badge.id().to_string(),
-                     "description": badge.display_name(),
-                     "icon": format!("phx_u_{}", to_hex(&badge.uri)),
-                     "simple_icon_url": badge.uri,
-                  })
+                  ProfileBadge {
+                     id:              badge.id().to_string(),
+                     description:     badge.display_name(),
+                     icon:            format!("phx_u_{}", to_hex(&badge.uri)),
+                     simple_icon_url: badge.uri.clone(),
+                  }
+                  .to_json()
                })
                .collect::<Vec<_>>();
-            let mut badges = injected;
-            badges.extend(existing);
-            data["badges"] = Value::Array(badges);
             Some(Response {
                status,
-               body: data.to_string(),
+               body: injected_badges(&mut data, injected),
             })
          },
          UserRoute::Badges { id } => {
@@ -480,52 +500,44 @@ impl Plugin for GlobalBadges {
                return None;
             }
             let mut data = if no_badges {
-               json!({})
+               Value::parse("{}")?
             } else {
-               let Ok(data) = serde_json::from_str::<Value>(&text) else {
+               let Some(data) = Value::parse(&text) else {
                   return None;
                };
-               if !data.is_object() {
+               if data.kind() != sunbird::plugin::json::Kind::Object {
                   return None;
                }
                data
             };
-            let existing = data
-               .get("badges")
-               .and_then(Value::as_array)
-               .cloned()
-               .unwrap_or_default();
             let show_custom = show_custom();
             let injected = extra
                .iter()
                .map(|badge| {
-                  let mut entry = json!({
-                     "badge_id": badge.id(),
-                     "name": badge.display_name(),
-                     "description": if show_custom { format!("Badge from {}.", badge.source) } else { String::new() },
-                     "rarity": 5,
-                     "simple_icon_url": badge.url(false),
-                     "simple_icon_raster_url": badge.url(false),
-                     "complex_icon_static_url": badge.url(false),
-                     "is_earnable": true,
-                     "owned": true,
-                     "hidden": false,
-                  });
-                  if show_custom {
-                     entry["info_label"] = Value::String(badge.source.clone());
+                  BadgesEntry {
+                     badge_id:                  badge.id(),
+                     name:                      badge.display_name(),
+                     description:               if show_custom {
+                        format!("Badge from {}.", badge.source)
+                     } else {
+                        String::new()
+                     },
+                     rarity:                    5,
+                     simple_icon_url:           badge.url(false),
+                     simple_icon_raster_url:    badge.url(false),
+                     complex_icon_static_url:   badge.url(false),
+                     is_earnable:               true,
+                     owned:                     true,
+                     hidden:                    false,
+                     info_label:                show_custom.then(|| badge.source.clone()),
+                     complex_icon_animated_url: badge.animated().then(|| badge.url(true)),
                   }
-                  if badge.animated() {
-                     entry["complex_icon_animated_url"] = Value::String(badge.url(true));
-                  }
-                  entry
+                  .to_json()
                })
                .collect::<Vec<_>>();
-            let mut badges = injected;
-            badges.extend(existing);
-            data["badges"] = Value::Array(badges);
             Some(Response {
                status: if no_badges { 200 } else { status },
-               body:   data.to_string(),
+               body:   injected_badges(&mut data, injected),
             })
          },
       }

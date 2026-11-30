@@ -9,6 +9,7 @@ use sunbird::plugin::{
    },
    types::Icon,
    ui::{
+      Action,
       Align,
       Button,
       ButtonStyle,
@@ -21,7 +22,6 @@ use sunbird::plugin::{
       Stack,
       Text,
       TextStyle,
-      Action,
       add_message_action,
       copy,
       open_page,
@@ -73,30 +73,34 @@ fn button(label: &str, tag: Hook) -> Result<Node, String> {
    Node::create(
       u32::from(tag),
       &Component::Button(Button {
-         label: label.to_owned(),
-         icon:  None,
-         style: ButtonStyle::Secondary,
-         active: false,
+         label:    label.to_owned(),
+         icon:     None,
+         style:    ButtonStyle::Secondary,
+         active:   false,
          disabled: false,
       }),
    )
    .map_err(|err| err.name().to_owned())
 }
 
-fn show(message: &serde_json::Value) -> Result<(), String> {
-   let json = serde_json::to_string_pretty(message).map_err(|err| err.to_string())?;
-   let raw = message.get("content").and_then(|value| value.as_str()).unwrap_or_default().to_owned();
+fn show(message: &sunbird::plugin::json::Value) -> Result<(), String> {
+   let json = message.to_pretty_text();
+   let raw = message
+      .get("content")
+      .and_then(|value| value.text())
+      .unwrap_or_default()
+      .to_owned();
    let author = message
       .get("author")
       .and_then(|author| author.get("global_name"))
-      .and_then(|name| name.as_str())
+      .and_then(|name| name.text())
       .filter(|name| !name.is_empty())
       .map(String::from)
       .or_else(|| {
          message
             .get("author")
             .and_then(|author| author.get("username"))
-            .and_then(|name| name.as_str())
+            .and_then(|name| name.text())
             .filter(|name| !name.is_empty())
             .map(String::from)
       });
@@ -104,10 +108,17 @@ fn show(message: &serde_json::Value) -> Result<(), String> {
       Some(author) => format!("View Raw · {author}"),
       None => "View Raw".to_owned(),
    };
-   let raw_id = message.get("id").and_then(|id| id.as_str()).unwrap_or_default().to_owned();
+   let raw_id = message
+      .get("id")
+      .and_then(|id| id.text())
+      .unwrap_or_default()
+      .to_owned();
 
-   let root = Node::create(u32::from(Hook::Root), &Component::Column(stack(Space::Md, Align::Stretch)))
-      .map_err(|err| err.name())?;
+   let root = Node::create(
+      u32::from(Hook::Root),
+      &Component::Column(stack(Space::Md, Align::Stretch)),
+   )
+   .map_err(|err| err.name())?;
 
    let actions = Node::create(
       100,
@@ -136,9 +147,9 @@ fn show(message: &serde_json::Value) -> Result<(), String> {
    let mounted = open_page(&title, &root).map_err(|err| err.name())?;
    PAGE.set(Some(Page {
       _mounted: mounted,
-      raw:      if raw.is_empty() { None } else { Some(raw) },
+      raw: if raw.is_empty() { None } else { Some(raw) },
       json,
-      id:       raw_id,
+      id: raw_id,
    }));
    Ok(())
 }
@@ -154,19 +165,16 @@ struct ViewRaw;
 )]
 impl Plugin for ViewRaw {
    async fn init() -> Result<(), String> {
-      let action = add_message_action(
-         u32::from(Hook::Root),
-         &MessageAction {
-            row: Choice {
-               label:  "View raw".to_owned(),
-               icon:   Some(Icon::Mana("AngleBrackets".to_owned())),
-               danger: false,
-            },
-            priority:   0,
-            conditional: false,
-            children: vec![],
+      let action = add_message_action(u32::from(Hook::Root), &MessageAction {
+         row:         Choice {
+            label:  "View raw".to_owned(),
+            icon:   Some(Icon::Mana("AngleBrackets".to_owned())),
+            danger: false,
          },
-      )
+         priority:    0,
+         conditional: false,
+         children:    vec![],
+      })
       .map_err(|err| err.name())?;
       ACTION.set(Some(action));
       Ok(())
@@ -205,18 +213,11 @@ impl Plugin for ViewRaw {
    }
 
    async fn message_action(_tag: Hook, _child: Option<u32>, message: &Message) {
-      let found = match serde_json::from_str::<serde_json::Value>(&message.raw_json()) {
-         Ok(found) if found.is_object() => found,
-         Ok(_) => {
-            toast("Message is not cached, nothing to show");
-            return;
-         },
-         Err(err) => {
-            write(Level::Error, &format!("view-raw: parse message failed: {err}"));
-            toast("Could not load raw message");
-            return;
-         },
-      };
+      let found = message.json();
+      if found.kind() != sunbird::plugin::json::Kind::Object {
+         toast("Message is not cached, nothing to show");
+         return;
+      }
       if let Err(err) = show(&found) {
          write(Level::Warn, &format!("view-raw: open page failed: {err}"));
       }

@@ -12,11 +12,6 @@ use exports::sunbird::plugin::{
    messages_handler,
    rewrite_handler,
 };
-use serde::{
-   Deserialize,
-   Deserializer,
-   Serialize,
-};
 use sunbird::plugin::{
    discord::{
       Endpoint,
@@ -205,68 +200,55 @@ const SETTLE_MS: u64 = 300_000;
 const RELOAD_GAP_MS: u64 = 15_000;
 const TRANSFORMED_LIMIT: usize = 2048;
 
-/// Discord sends ids as strings.
-fn id<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u64>, D::Error> {
-   Ok(Option::<&str>::deserialize(from)?.and_then(|text| text.parse().ok()))
-}
-
-#[derive(Deserialize)]
-struct RawEmoji<'a> {
-   #[serde(default, deserialize_with = "id")]
+#[derive(sunbird_sdk::FromJson)]
+struct RawEmoji {
    id:        Option<u64>,
-   #[serde(borrow)]
-   name:      Option<Cow<'a, str>>,
+   name:      Option<String>,
    animated:  Option<bool>,
    available: Option<bool>,
 }
 
-#[derive(Deserialize)]
-struct RawSticker<'a> {
-   #[serde(default, deserialize_with = "id")]
+#[derive(sunbird_sdk::FromJson)]
+struct RawSticker {
    id:          Option<u64>,
-   #[serde(borrow)]
-   name:        Option<Cow<'a, str>>,
+   name:        Option<String>,
    format_type: Option<u8>,
    available:   Option<bool>,
 }
 
-#[derive(Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct Ided {
-   #[serde(default, deserialize_with = "id")]
    id: Option<u64>,
 }
 
 /// A cached guild row, a GUILD_CREATE, or a GUILD_EMOJIS_UPDATE or
 /// GUILD_STICKERS_UPDATE.
-#[derive(Deserialize)]
-struct Guild<'a> {
-   #[serde(default, deserialize_with = "id")]
+#[derive(sunbird_sdk::FromJson)]
+struct Guild {
    id:       Option<u64>,
-   #[serde(default, deserialize_with = "id")]
    guild_id: Option<u64>,
-   #[serde(borrow, default)]
-   emojis:   Vec<RawEmoji<'a>>,
-   #[serde(borrow, default)]
-   stickers: Vec<RawSticker<'a>>,
-   #[serde(default)]
+   #[json(default)]
+   emojis:   Vec<RawEmoji>,
+   #[json(default)]
+   stickers: Vec<RawSticker>,
+   #[json(default)]
    channels: Vec<Ided>,
 }
 
-#[derive(Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct Account {
-   #[serde(default, deserialize_with = "id")]
    id:           Option<u64>,
    premium_type: Option<u64>,
 }
 
-#[derive(Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct Ready {
    user: Option<Account>,
 }
 
-#[derive(Serialize)]
-struct Outgoing<'a> {
-   content: &'a str,
+#[derive(sunbird_sdk::ToJson)]
+struct Outgoing {
+   content: String,
 }
 
 struct Emoji {
@@ -992,12 +974,12 @@ async fn load() {
                   continue;
                };
                if let Some(text) = cell_text(emojis)
-                  && let Ok(list) = serde_json::from_str::<Vec<RawEmoji>>(text)
+                  && let Some(list) = Vec::<RawEmoji>::parse(text)
                {
                   state.add_emojis(guild, &list);
                }
                if let Some(text) = cell_text(stickers)
-                  && let Ok(list) = serde_json::from_str::<Vec<RawSticker>>(text)
+                  && let Some(list) = Vec::<RawSticker>::parse(text)
                {
                   state.add_stickers(guild, &list);
                }
@@ -1017,7 +999,7 @@ async fn load() {
                if let [key, value] = row.as_slice()
                   && let Some(guild) = unpad(key)
                   && let Some(text) = cell_text(value)
-                  && let Ok(blob) = serde_json::from_str::<Guild>(text)
+                  && let Some(blob) = Guild::parse(text)
                {
                   state.add_guild(guild, &blob);
                }
@@ -1111,7 +1093,7 @@ async fn fetch_me() {
       .await
       .ok()
       .filter(|response| (200..300).contains(&response.status))
-      .and_then(|response| serde_json::from_str::<Account>(&response.body).ok());
+      .and_then(|response| Account::parse(&response.body));
    match account {
       Some(account) => apply_user(&account),
       None => STATE.with_borrow_mut(|state| state.fetching_me = false),
@@ -1127,7 +1109,7 @@ async fn read_tier() {
             .first()
             .and_then(|row| row.first())
             .and_then(cell_text)
-            .and_then(|text| serde_json::from_str::<Account>(text).ok());
+            .and_then(|text| Account::parse(text));
          match account {
             Some(account) => apply_user(&account),
             None => fetch_me().await,
@@ -1153,9 +1135,7 @@ async fn send_sticker(id: u64) {
    }) else {
       return;
    };
-   let Ok(body) = serde_json::to_string(&Outgoing { content: &link }) else {
-      return;
-   };
+   let body = Outgoing { content: link }.to_json();
    let request = Write {
       method: WriteMethod::Post,
       path:   format!("/channels/{channel}/messages"),
@@ -1268,10 +1248,9 @@ impl Plugin for Fakenitro {
    }
 
    async fn gateway_event(tag: Hook, payload: &Payload) {
-      let raw = payload.raw_json();
       match tag {
          Hook::GuildCreate | Hook::EmojisUpdate | Hook::StickersUpdate => {
-            let Ok(guild) = serde_json::from_str::<Guild>(&raw) else {
+            let Some(guild) = Guild::from_json(payload.json()) else {
                return;
             };
             let Some(id) = (if matches!(tag, Hook::GuildCreate) {
@@ -1289,22 +1268,22 @@ impl Plugin for Fakenitro {
             });
          },
          Hook::ChannelCreate => {
-            if let Ok(channel) = serde_json::from_str::<Guild>(&raw)
+            if let Some(channel) = Guild::from_json(payload.json())
                && let (Some(id), Some(guild)) = (channel.id, channel.guild_id)
             {
                STATE.with_borrow_mut(|state| state.channel_guild.insert(id, guild));
             }
          },
          Hook::Ready => {
-            if let Ok(Ready {
+            if let Some(Ready {
                user: Some(account),
-            }) = serde_json::from_str::<Ready>(&raw)
+            }) = Ready::from_json(payload.json())
             {
                apply_user(&account);
             }
          },
          Hook::UserUpdate => {
-            if let Ok(account) = serde_json::from_str::<Account>(&raw) {
+            if let Some(account) = Account::from_json(payload.json()) {
                apply_user(&account);
             }
          },

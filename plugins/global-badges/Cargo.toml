@@ -11,5 +11,3 @@ crate-type = [ "cdylib" ]
 sunbird-sdk = { workspace = true }
 talc        = { workspace = true }
 wit-bindgen = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }

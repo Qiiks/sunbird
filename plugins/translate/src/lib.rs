@@ -3,7 +3,6 @@ use std::{
    collections::HashMap,
 };
 
-use serde::Deserialize;
 use sunbird::plugin::{
    gateway::{
       Event,
@@ -22,9 +21,9 @@ use sunbird::plugin::{
       write,
    },
    ui::{
+      Action,
       Choice as UiChoice,
       Decoration,
-      Action,
       Decorator,
       MessageAction,
       Piece,
@@ -40,7 +39,10 @@ enum Service {
    Google,
    #[choice(value = "kagi", label = "Kagi, standard quality")]
    Kagi,
-   #[choice(value = "kagi-best", label = "Kagi, best quality (about 10x the usage)")]
+   #[choice(
+      value = "kagi-best",
+      label = "Kagi, best quality (about 10x the usage)"
+   )]
    KagiBest,
 }
 
@@ -52,16 +54,16 @@ struct Options {
       description = "Channel IDs to translate, separated by commas",
       default = ""
    )]
-   channels: String,
+   channels:   String,
    #[setting(
       key = "target",
       title = "Target language",
       description = "Language code to translate into, like en or de",
       default = "en"
    )]
-   target: String,
+   target:     String,
    #[setting(key = "service", title = "Service", default = Service::Google)]
-   service: Service,
+   service:    Service,
    #[setting(
       key = "kagiToken",
       title = "Kagi session token",
@@ -75,36 +77,48 @@ struct Options {
 const GOOGLE_KEY: &str = "AIzaSyDLEeFI5OtFBwYBIoK_jj5m32rZK5CkCXA";
 const MAX_NOTES: usize = 512;
 
-#[derive(Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct SupportedLanguages {
-   #[serde(rename = "sourceLanguages", default)]
+   #[json(rename = "sourceLanguages", default)]
    source_languages: Vec<SourceLanguage>,
 }
 
-#[derive(Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct SourceLanguage {
    language: String,
    name:     String,
 }
 
-#[derive(Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct GoogleResponse {
-   translation:    String,
-   #[serde(rename = "sourceLanguage")]
+   translation:     String,
+   #[json(rename = "sourceLanguage")]
    source_language: String,
 }
 
-#[derive(Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct KagiResponse {
-   translation: String,
-   #[serde(rename = "detected_language")]
+   translation:       String,
+   #[json(rename = "detected_language")]
    detected_language: Option<KagiLanguage>,
 }
 
-#[derive(Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct KagiLanguage {
    iso:   String,
    label: String,
+}
+
+#[derive(sunbird_sdk::ToJson)]
+struct KagiBody {
+   text:            String,
+   #[json(rename = "source_lang")]
+   source_lang:     String,
+   #[json(rename = "target_lang")]
+   target_lang:     String,
+   #[json(rename = "skip_definition")]
+   skip_definition: bool,
+   model:           String,
 }
 
 struct Translation {
@@ -139,7 +153,8 @@ async fn language_names() -> HashMap<String, String> {
    let Ok(response) = response else {
       return HashMap::new();
    };
-   let Ok(parsed) = serde_json::from_slice::<SupportedLanguages>(&response.body) else {
+   let body = String::from_utf8_lossy(&response.body);
+   let Some(parsed) = SupportedLanguages::parse(&body) else {
       return HashMap::new();
    };
    let map = parsed
@@ -179,29 +194,39 @@ async fn google(text: &str, target: &str) -> Result<Translation, String> {
    if response.status != 200 {
       return Err(format!("Google answered {}", response.status));
    }
-   let parsed = serde_json::from_slice::<GoogleResponse>(&response.body)
-      .map_err(|err| err.to_string())?;
+   let body = String::from_utf8_lossy(&response.body);
+   let Some(parsed) = GoogleResponse::parse(&body) else {
+      return Err("Google answered something that is not JSON".to_owned());
+   };
    let label = language_name(&parsed.source_language).await;
    Ok(Translation {
-      text:  parsed.translation,
-      from:  parsed.source_language,
+      text: parsed.translation,
+      from: parsed.source_language,
       label,
    })
 }
 
 async fn kagi(token: &str, best: bool, text: &str, target: &str) -> Result<Translation, String> {
-   let body = serde_json::json!({
-      "text": text,
-      "source_lang": "auto",
-      "target_lang": target,
-      "skip_definition": true,
-      "model": if best { "best" } else { "standard" },
-   });
+   let body = KagiBody {
+      text:            text.to_owned(),
+      source_lang:     "auto".to_owned(),
+      target_lang:     target.to_owned(),
+      skip_definition: true,
+      model:           if best {
+         "best".to_owned()
+      } else {
+         "standard".to_owned()
+      },
+   }
+   .to_json();
    let response = fetch(HttpRequest {
       method:  HttpMethod::Post,
-      url:     format!("https://translate.kagi.com/api/translate?token={}", url_encode(token)),
+      url:     format!(
+         "https://translate.kagi.com/api/translate?token={}",
+         url_encode(token)
+      ),
       headers: vec![("Content-Type".to_owned(), "application/json".to_owned())],
-      body:    Some(serde_json::to_vec(&body).map_err(|err| err.to_string())?),
+      body:    Some(body.into_bytes()),
    })
    .await?;
    match response.status {
@@ -216,22 +241,35 @@ async fn kagi(token: &str, best: bool, text: &str, target: &str) -> Result<Trans
          return Err(format!("Kagi answered {status}: {text}"));
       },
    }
-   let parsed = serde_json::from_slice::<KagiResponse>(&response.body)
-      .map_err(|err| err.to_string())?;
+   let body = String::from_utf8_lossy(&response.body);
+   let Some(parsed) = KagiResponse::parse(&body) else {
+      return Err("Kagi answered something that is not JSON".to_owned());
+   };
    let detected = parsed.detected_language;
    Ok(Translation {
       text:  parsed.translation,
-      from:  detected.as_ref().map(|lang| lang.iso.clone()).unwrap_or_default(),
+      from:  detected
+         .as_ref()
+         .map(|lang| lang.iso.clone())
+         .unwrap_or_default(),
       label: detected.map(|lang| lang.label).unwrap_or_default(),
    })
 }
 
-async fn translate(text: &str, target: &str, service: Service, token: &str) -> Result<Translation, String> {
+async fn translate(
+   text: &str,
+   target: &str,
+   service: Service,
+   token: &str,
+) -> Result<Translation, String> {
    match service {
       Service::Google => google(text, target).await,
       Service::Kagi => {
          if token.trim().is_empty() {
-            write(Level::Warn, "Kagi is selected without a session token, using Google");
+            write(
+               Level::Warn,
+               "Kagi is selected without a session token, using Google",
+            );
             google(text, target).await
          } else {
             kagi(token.trim(), false, text, target).await
@@ -239,7 +277,10 @@ async fn translate(text: &str, target: &str, service: Service, token: &str) -> R
       },
       Service::KagiBest => {
          if token.trim().is_empty() {
-            write(Level::Warn, "Kagi is selected without a session token, using Google");
+            write(
+               Level::Warn,
+               "Kagi is selected without a session token, using Google",
+            );
             google(text, target).await
          } else {
             kagi(token.trim(), true, text, target).await
@@ -252,7 +293,9 @@ fn url_encode(value: &str) -> String {
    let mut out = String::with_capacity(value.len());
    for byte in value.as_bytes() {
       match *byte {
-         b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*byte as char),
+         b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+            out.push(*byte as char)
+         },
          _ => out.push_str(&format!("%{byte:02X}")),
       }
    }
@@ -281,18 +324,21 @@ async fn translate_message(id: u64, content: &str, quiet: bool) {
    let options = Options::load();
    let target = options.target.trim();
    let target = if target.is_empty() { "en" } else { target };
-   let translation = match translate(content.trim(), target, options.service, &options.kagi_token).await {
-      Ok(translation) => translation,
-      Err(err) => {
-         if !quiet {
-            show_under(id, format!("Translation failed: {err}"));
-         } else {
-            write(Level::Warn, &format!("translating {id}: {err}"));
-         }
-         return;
-      },
-   };
-   if base_language(&translation.from) == base_language(target) || translation.text.trim() == content.trim() {
+   let translation =
+      match translate(content.trim(), target, options.service, &options.kagi_token).await {
+         Ok(translation) => translation,
+         Err(err) => {
+            if !quiet {
+               show_under(id, format!("Translation failed: {err}"));
+            } else {
+               write(Level::Warn, &format!("translating {id}: {err}"));
+            }
+            return;
+         },
+      };
+   if base_language(&translation.from) == base_language(target)
+      || translation.text.trim() == content.trim()
+   {
       if !quiet {
          let name = language_name(&base_language(target)).await;
          show_under(id, format!("Already in {name}"));
@@ -313,29 +359,22 @@ struct Translate;
 )]
 impl Plugin for Translate {
    async fn init() -> Result<(), String> {
-      let subscription = subscribe(
-         0,
-         Event::MessageCreate,
-         Filter {
-            channel: None,
-            guild:   None,
-            author:  None,
-         },
-      )?;
+      let subscription = subscribe(0, Event::MessageCreate, Filter {
+         channel: None,
+         guild:   None,
+         author:  None,
+      })?;
       let decorator = decorate(0, Decoration::MessageContent, 0)?;
-      let action = add_message_action(
-         0,
-         &MessageAction {
-            row:        UiChoice {
-               label:  "Translate".to_owned(),
-               icon:   None,
-               danger: false,
-            },
-            priority:  0,
-            conditional: true,
-            children:  vec![],
+      let action = add_message_action(0, &MessageAction {
+         row:         UiChoice {
+            label:  "Translate".to_owned(),
+            icon:   None,
+            danger: false,
          },
-      )?;
+         priority:    0,
+         conditional: true,
+         children:    vec![],
+      })?;
       DECORATOR.set(Some(decorator));
       HOOKS.set(Some(subscription));
       ACTION.set(Some(action));
@@ -371,7 +410,11 @@ impl Plugin for Translate {
          .is_some_and(|content| !content.trim().is_empty())
    }
 
-   async fn message_action(_tag: u32, _child: Option<u32>, message: &sunbird::plugin::entities::Message) {
+   async fn message_action(
+      _tag: u32,
+      _child: Option<u32>,
+      message: &sunbird::plugin::entities::Message,
+   ) {
       let Some(id) = message.id() else {
          return;
       };
@@ -381,17 +424,16 @@ impl Plugin for Translate {
 
    fn render(_tag: u32, id: u64) -> Option<Rendered> {
       NOTES.with_borrow(|notes| {
-         notes
-            .iter()
-            .find(|(key, _)| *key == id)
-            .map(|(_, text)| Rendered {
+         notes.iter().find(|(key, _)| *key == id).map(|(_, text)| {
+            Rendered {
                pieces: vec![Piece {
                   text:  text.clone(),
                   color: None,
                   icons: vec![],
                }],
                tint:   None,
-            })
+            }
+         })
       })
    }
 }

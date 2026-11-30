@@ -4,7 +4,6 @@ use std::{
 };
 
 use exports::sunbird::plugin::ui_handler::Event;
-use serde::Deserialize;
 use sunbird::plugin::{
    discord::get as discord_get,
    discord_write::authorize,
@@ -17,9 +16,9 @@ use sunbird::plugin::{
       Kind,
       Spec,
       SwitchSpec,
+      Value as SettingValue,
       define as define_settings,
       get as get_setting,
-      Value as SettingValue,
    },
    storage,
    types::Place,
@@ -29,9 +28,9 @@ use sunbird::plugin::{
       ButtonStyle,
       Choice as UiChoice,
       Component,
+      Image,
       Input,
       InputStyle,
-      Image,
       Mounted,
       Node,
       Space,
@@ -49,95 +48,127 @@ const CLIENT_ID: u64 = 915703782174752809;
 const CLIENT_MOD: &str = "fairecord";
 const PAGE_SIZE: u32 = 50;
 const MAX_LENGTH: usize = 500;
-const ERROR_COLOR: u32 = 0xf23f42;
+const ERROR_COLOR: u32 = 0xF23F42;
 const TAB_TAG: u32 = 0x1000;
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(sunbird_sdk::FromJson, Clone, Debug)]
 struct Sender {
-   #[serde(rename = "discordID")]
-   discord_id: String,
-   username:  String,
-   #[serde(rename = "profilePhoto", default)]
+   #[json(rename = "discordID")]
+   discord_id:    String,
+   username:      String,
+   #[json(rename = "profilePhoto")]
    profile_photo: Option<String>,
-   #[serde(default)]
-   badges: Vec<Badge>,
+   #[json(default)]
+   badges:        Vec<Badge>,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(sunbird_sdk::FromJson, Clone, Debug)]
 struct Badge {
    name: String,
-   #[serde(default)]
+   #[json(default)]
    icon: Option<String>,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(sunbird_sdk::FromJson, Clone, Debug)]
 struct Review {
    id:        u64,
    sender:    Sender,
    comment:   String,
-   #[serde(default)]
+   #[json(default)]
    type_:     u32,
-   #[serde(default)]
+   #[json(default)]
    score:     f64,
    timestamp: u64,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(sunbird_sdk::FromJson, Debug)]
 struct ReviewsPage {
-   reviews: Vec<Review>,
-   #[serde(rename = "reviewCount", default)]
-   review_count: Option<u32>,
-   #[serde(rename = "hasNextPage", default)]
+   reviews:       Vec<Review>,
+   #[json(rename = "reviewCount")]
+   review_count:  Option<u32>,
+   #[json(rename = "hasNextPage")]
    has_next_page: Option<bool>,
 }
 
-#[derive(Deserialize, Default, Debug)]
+#[derive(sunbird_sdk::FromJson, Default, Debug)]
 struct MeReply {
-   #[serde(rename = "lastReviewID", default)]
+   #[json(rename = "lastReviewID")]
    last_review_id: Option<u64>,
-   #[serde(default)]
-   notification: Option<ReviewNotice>,
+   #[json(default)]
+   notification:   Option<ReviewNotice>,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(sunbird_sdk::FromJson, Debug)]
 struct ReviewNotice {
    id:      u64,
    title:   String,
    content: String,
 }
 
-#[derive(Deserialize, Default, Debug)]
+#[derive(sunbird_sdk::FromJson, Default, Debug)]
 struct RatingReply {
-   #[serde(default)]
+   #[json(default)]
    rating: Option<f64>,
 }
 
-#[derive(Deserialize, Default, Debug)]
+#[derive(sunbird_sdk::FromJson, Default, Debug)]
 struct VotesReply {
-   #[serde(default)]
+   #[json(default)]
    votes: Vec<Vote>,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(sunbird_sdk::FromJson, Debug)]
 struct Vote {
-   #[serde(rename = "reviewID", default)]
+   #[json(rename = "reviewID")]
    review_id_a: Option<u64>,
-   #[serde(rename = "reviewId", default)]
+   #[json(rename = "reviewId")]
    review_id_b: Option<u64>,
-   #[serde(rename = "isUpvote")]
-   is_upvote: bool,
+   #[json(rename = "isUpvote")]
+   is_upvote:   bool,
 }
 
-#[derive(Deserialize, Default, Debug)]
+#[derive(sunbird_sdk::FromJson, Default, Debug)]
 struct Reply {
-   #[serde(default)]
+   #[json(default)]
    message: Option<String>,
 }
 
-#[derive(Deserialize, Default, Debug)]
+#[derive(sunbird_sdk::FromJson, Default, Debug)]
 struct BlocksReply {
-   #[serde(default)]
+   #[json(default)]
    users: Vec<Sender>,
+}
+
+#[derive(sunbird_sdk::ToJson)]
+struct CommentBody {
+   token:   String,
+   comment: String,
+}
+
+#[derive(sunbird_sdk::ToJson)]
+struct VoteBody {
+   token:     String,
+   #[json(rename = "isUpvote")]
+   is_upvote: bool,
+}
+
+#[derive(sunbird_sdk::ToJson)]
+struct EmptyBody {
+   token: String,
+}
+
+#[derive(sunbird_sdk::ToJson)]
+struct ReviewIdBody {
+   token:    String,
+   reviewid: u64,
+}
+
+#[derive(sunbird_sdk::ToJson)]
+struct ActionBody {
+   token:      String,
+   action:     String,
+   #[json(rename = "discordId")]
+   discord_id: String,
 }
 
 #[derive(Default)]
@@ -148,14 +179,14 @@ struct Notice {
 
 #[derive(Default)]
 struct Known {
-   page:    Option<ReviewsPage>,
-   rating:  Option<f64>,
-   votes:   HashMap<u64, bool>,
-   offset:  u32,
-   notice:  Option<Notice>,
-   name:    Option<String>,
-   loaded:  bool,
-   ui:      Option<ProfileUi>,
+   page:   Option<ReviewsPage>,
+   rating: Option<f64>,
+   votes:  HashMap<u64, bool>,
+   offset: u32,
+   notice: Option<Notice>,
+   name:   Option<String>,
+   loaded: bool,
+   ui:     Option<ProfileUi>,
 }
 
 struct ProfileUi {
@@ -210,14 +241,12 @@ fn token() -> String {
       return pasted;
    }
    storage::get("token")
-      .and_then(|json| serde_json::from_str::<String>(&json).ok())
+      .and_then(|json| String::parse(&json))
       .unwrap_or_default()
 }
 
 fn set_storage_token(token: &str) {
-   let Ok(json) = serde_json::to_string(token) else {
-      return;
-   };
+   let json = token.to_json();
    let _ = storage::set("token", &json);
 }
 
@@ -228,41 +257,38 @@ fn settings_flag(key: &str) -> bool {
    }
 }
 
-/// `success === false && message === "Invalid Token"` logs out and rethrows, like the JS.
-async fn call<T: for<'de> Deserialize<'de> + std::fmt::Debug>(
+/// `success === false && message === "Invalid Token"` logs out and rethrows,
+/// like the JS.
+async fn call<T: FromJson + std::fmt::Debug>(
    path: &str,
    method: sunbird::plugin::http::Method,
-   body: Option<serde_json::Value>,
+   body: Option<&str>,
 ) -> Result<T, String> {
    let auth = token();
    let mut headers = vec![("Accept".to_owned(), "application/json".to_owned())];
    if !auth.is_empty() {
       headers.push(("Authorization".to_owned(), auth.clone()));
    }
-   let body_value = body.map(|mut value| {
-      if let serde_json::Value::Object(map) = &mut value {
-         map.insert("token".to_owned(), serde_json::Value::String(auth.clone()));
-      }
-      value
-   });
    let response = sunbird::plugin::http::fetch(sunbird::plugin::http::Request {
       method,
-      url:    format!("{API}{path}"),
+      url: format!("{API}{path}"),
       headers,
-      body:    body_value.map(|value| value.to_string().into_bytes()),
+      body: body.map(|text| text.as_bytes().to_vec()),
    })
    .await
-   .map_err(|err| match err {
-      sunbird::plugin::http::FetchError::BadUrl => "bad-url".to_owned(),
-      sunbird::plugin::http::FetchError::Timeout => "timeout".to_owned(),
-      sunbird::plugin::http::FetchError::TooLarge => "too-large".to_owned(),
-      sunbird::plugin::http::FetchError::Network(reason) => reason,
+   .map_err(|err| {
+      match err {
+         sunbird::plugin::http::FetchError::BadUrl => "bad-url".to_owned(),
+         sunbird::plugin::http::FetchError::Timeout => "timeout".to_owned(),
+         sunbird::plugin::http::FetchError::TooLarge => "too-large".to_owned(),
+         sunbird::plugin::http::FetchError::Network(reason) => reason,
+      }
    })?;
    let text = String::from_utf8_lossy(&response.body).into_owned();
-   let value: serde_json::Value = serde_json::from_str(&text)
-      .map_err(|_| format!("ReviewDB answered {}", response.status))?;
-   let success = value.get("success").and_then(serde_json::Value::as_bool);
-   let message = value.get("message").and_then(serde_json::Value::as_str).map(str::to_owned);
+   let value = sunbird::plugin::json::Value::parse(&text)
+      .ok_or_else(|| format!("ReviewDB answered {}", response.status))?;
+   let success = value.get("success").and_then(|field| field.boolean());
+   let message = value.get("message").and_then(|field| field.text());
    if success == Some(false) && message.as_deref() == Some("Invalid Token") {
       logout("Your ReviewDB login expired, log in again");
       return Err("Your ReviewDB login expired, log in again".to_owned());
@@ -270,7 +296,7 @@ async fn call<T: for<'de> Deserialize<'de> + std::fmt::Debug>(
    if success == Some(false) || !(200..300).contains(&response.status) {
       return Err(message.unwrap_or_else(|| format!("ReviewDB answered {}", response.status)));
    }
-   serde_json::from_value(value).map_err(|err| err.to_string())
+   T::from_json(value).ok_or_else(|| format!("ReviewDB answered {}", response.status))
 }
 
 fn logout(why: &str) {
@@ -311,7 +337,10 @@ async fn me() -> Result<u64, String> {
 }
 
 async fn login() -> Result<(), String> {
-   let location = authorize(CLIENT_ID, format!("{API}/auth"), vec!["identify".to_owned()]).await?;
+   let location = authorize(CLIENT_ID, format!("{API}/auth"), vec![
+      "identify".to_owned(),
+   ])
+   .await?;
    let response = sunbird::plugin::http::fetch(sunbird::plugin::http::Request {
       method:  sunbird::plugin::http::Method::Get,
       url:     format!("{location}&returnType=json&clientMod={CLIENT_MOD}"),
@@ -319,18 +348,20 @@ async fn login() -> Result<(), String> {
       body:    None,
    })
    .await
-   .map_err(|err| match err {
-      sunbird::plugin::http::FetchError::BadUrl => "bad-url".to_owned(),
-      sunbird::plugin::http::FetchError::Timeout => "timeout".to_owned(),
-      sunbird::plugin::http::FetchError::TooLarge => "too-large".to_owned(),
-      sunbird::plugin::http::FetchError::Network(reason) => reason,
+   .map_err(|err| {
+      match err {
+         sunbird::plugin::http::FetchError::BadUrl => "bad-url".to_owned(),
+         sunbird::plugin::http::FetchError::Timeout => "timeout".to_owned(),
+         sunbird::plugin::http::FetchError::TooLarge => "too-large".to_owned(),
+         sunbird::plugin::http::FetchError::Network(reason) => reason,
+      }
    })?;
    let text = String::from_utf8_lossy(&response.body).into_owned();
-   let value: serde_json::Value = serde_json::from_str(&text)
-      .map_err(|_| "ReviewDB login failed".to_owned())?;
-   let success = value.get("success").and_then(serde_json::Value::as_bool);
-   let token = value.get("token").and_then(serde_json::Value::as_str).map(str::to_owned);
-   let message = value.get("message").and_then(serde_json::Value::as_str).map(str::to_owned);
+   let value = sunbird::plugin::json::Value::parse(&text)
+      .ok_or_else(|| "ReviewDB login failed".to_owned())?;
+   let success = value.get("success").and_then(|field| field.boolean());
+   let token = value.get("token").and_then(|field| field.text());
+   let message = value.get("message").and_then(|field| field.text());
    if success == Some(false) || token.is_none() {
       return Err(message.unwrap_or_else(|| "ReviewDB login failed".to_owned()));
    }
@@ -354,9 +385,8 @@ async fn login_and_tell() {
 }
 
 async fn load(user: u64) -> Result<(), String> {
-   let offset = PROFILES.with_borrow(|profiles| {
-      profiles.get(&user).map(|known| known.offset).unwrap_or(0)
-   });
+   let offset =
+      PROFILES.with_borrow(|profiles| profiles.get(&user).map(|known| known.offset).unwrap_or(0));
    let mut flags = 0;
    if settings_flag("disableAds") {
       flags |= 1;
@@ -431,7 +461,8 @@ fn date(timestamp: u64) -> String {
    format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// Image links in a review, shown as pictures, and the text without a lone link.
+/// Image links in a review, shown as pictures, and the text without a lone
+/// link.
 fn media(comment: &str) -> (String, Vec<String>) {
    let images = comment
       .split(|c: char| c.is_whitespace())
@@ -467,40 +498,52 @@ fn stack(gap: Space, align: Align) -> Stack {
 }
 
 fn text_node(value: &str, style: TextStyle, tag: u32) -> Result<Node, String> {
-   Node::create(tag, &Component::Text(Text {
-      value: value.to_owned(),
-      style,
-      color: None,
-   }))
+   Node::create(
+      tag,
+      &Component::Text(Text {
+         value: value.to_owned(),
+         style,
+         color: None,
+      }),
+   )
    .map_err(|err| err.name().to_owned())
 }
 
 fn text_color(value: &str, style: TextStyle, color: u32, tag: u32) -> Result<Node, String> {
-   Node::create(tag, &Component::Text(Text {
-      value: value.to_owned(),
-      style,
-      color: Some(color),
-   }))
+   Node::create(
+      tag,
+      &Component::Text(Text {
+         value: value.to_owned(),
+         style,
+         color: Some(color),
+      }),
+   )
    .map_err(|err| err.name().to_owned())
 }
 
 fn button_node(label: &str, style: ButtonStyle, active: bool, tag: u32) -> Result<Node, String> {
-   Node::create(tag, &Component::Button(Button {
-      label: label.to_owned(),
-      icon: None,
-      style,
-      active,
-      disabled: false,
-   }))
+   Node::create(
+      tag,
+      &Component::Button(Button {
+         label: label.to_owned(),
+         icon: None,
+         style,
+         active,
+         disabled: false,
+      }),
+   )
    .map_err(|err| err.name().to_owned())
 }
 
 fn image_node(url: &str, width: u32, height: u32, tag: u32) -> Result<Node, String> {
-   Node::create(tag, &Component::Image(Image {
-      url: url.to_owned(),
-      width,
-      height,
-   }))
+   Node::create(
+      tag,
+      &Component::Image(Image {
+         url: url.to_owned(),
+         width,
+         height,
+      }),
+   )
    .map_err(|err| err.name().to_owned())
 }
 
@@ -517,9 +560,8 @@ fn column(gap: Space, align: Align) -> Node {
 }
 
 fn ensure_ui(user: u64) -> Result<(), String> {
-   let need = PROFILES.with_borrow(|profiles| {
-      profiles.get(&user).is_none_or(|known| known.ui.is_none())
-   });
+   let need =
+      PROFILES.with_borrow(|profiles| profiles.get(&user).is_none_or(|known| known.ui.is_none()));
    if !need {
       return Ok(());
    }
@@ -552,9 +594,14 @@ fn build(user: u64) -> Result<(), String> {
       let mut new_children = Vec::new();
       let page = known.page.as_ref();
       let reviews = page.map(|page| page.reviews.as_slice()).unwrap_or(&[]);
-      let count = page.and_then(|page| page.review_count).unwrap_or(reviews.len() as u32);
+      let count = page
+         .and_then(|page| page.review_count)
+         .unwrap_or(reviews.len() as u32);
       let rating = known.rating;
-      let notice = known.notice.as_ref().map(|notice| (notice.text.clone(), notice.error));
+      let notice = known
+         .notice
+         .as_ref()
+         .map(|notice| (notice.text.clone(), notice.error));
       let name = known.name.clone();
       let offset = known.offset;
       let has_next = page.and_then(|page| page.has_next_page).unwrap_or(false);
@@ -572,7 +619,12 @@ fn build(user: u64) -> Result<(), String> {
 
       if let Some((text, error)) = notice {
          if error {
-            push(text_color(&text, TextStyle::Muted, ERROR_COLOR, next_tag())?);
+            push(text_color(
+               &text,
+               TextStyle::Muted,
+               ERROR_COLOR,
+               next_tag(),
+            )?);
          } else {
             push(text_node(&text, TextStyle::Muted, next_tag())?);
          }
@@ -584,19 +636,27 @@ fn build(user: u64) -> Result<(), String> {
             .map(|name| format!("Review @{name}"))
             .unwrap_or_else(|| "Write a review".to_owned());
          let input_tag = register(Action::Send(user));
-         let input = Node::create(input_tag, &Component::Input(Input {
-            initial:     String::new(),
-            placeholder: placeholder.clone(),
-            style:       InputStyle::Plain,
-            multiline:   false,
-         }))
+         let input = Node::create(
+            input_tag,
+            &Component::Input(Input {
+               initial:     String::new(),
+               placeholder: placeholder.clone(),
+               style:       InputStyle::Plain,
+               multiline:   false,
+            }),
+         )
          .map_err(|err| err.name().to_owned())?;
          push(input);
          let send = button_node("Send", ButtonStyle::Primary, false, input_tag)?;
          push(send);
       } else {
          let tag = register(Action::Login(user));
-         push(button_node("Log in to ReviewDB with Discord", ButtonStyle::Primary, false, tag)?);
+         push(button_node(
+            "Log in to ReviewDB with Discord",
+            ButtonStyle::Primary,
+            false,
+            tag,
+         )?);
       }
 
       if page.is_some() && reviews.is_empty() {
@@ -608,7 +668,11 @@ fn build(user: u64) -> Result<(), String> {
          let entry = column(Space::Sm, Align::Stretch);
          let tag_avatar = next_tag();
          let mut avatar_bit = Vec::new();
-         if let Some(url) = review.sender.profile_photo.as_ref().filter(|url| !url.is_empty())
+         if let Some(url) = review
+            .sender
+            .profile_photo
+            .as_ref()
+            .filter(|url| !url.is_empty())
             && let Ok(avatar) = image_node(url, 32, 32, tag_avatar)
          {
             avatar_bit.push(avatar);
@@ -657,13 +721,17 @@ fn build(user: u64) -> Result<(), String> {
             let set = row(Space::Sm, Align::Center);
             let up_tag = register(Action::Vote(user, review.clone(), true));
             let down_tag = register(Action::Vote(user, review.clone(), false));
-            if let Ok(up) = button_node("▲", ButtonStyle::Secondary, voted == Some(true), up_tag) {
+            if let Ok(up) = button_node("▲", ButtonStyle::Secondary, voted == Some(true), up_tag)
+            {
                set.insert(&up, None);
             }
-            if let Ok(score) = text_node(&format!("{}", review.score), TextStyle::Muted, next_tag()) {
+            if let Ok(score) = text_node(&format!("{}", review.score), TextStyle::Muted, next_tag())
+            {
                set.insert(&score, None);
             }
-            if let Ok(down) = button_node("▼", ButtonStyle::Secondary, voted == Some(false), down_tag) {
+            if let Ok(down) =
+               button_node("▼", ButtonStyle::Secondary, voted == Some(false), down_tag)
+            {
                set.insert(&down, None);
             }
             entry.insert(&set, None);
@@ -677,7 +745,9 @@ fn build(user: u64) -> Result<(), String> {
                }
             } else {
                let report_tag = register(Action::Report(user, review.clone()));
-               if let Ok(button) = button_node("Report review", ButtonStyle::Danger, false, report_tag) {
+               if let Ok(button) =
+                  button_node("Report review", ButtonStyle::Danger, false, report_tag)
+               {
                   actions.insert(&button, None);
                }
                let block_tag = register(Action::Block(user, review.clone()));
@@ -715,10 +785,18 @@ fn build(user: u64) -> Result<(), String> {
          }
          push(row_pager);
          let page_num = offset / PAGE_SIZE + 1;
-         push(text_node(&format!("Page {page_num}"), TextStyle::Muted, next_tag())?);
+         push(text_node(
+            &format!("Page {page_num}"),
+            TextStyle::Muted,
+            next_tag(),
+         )?);
       }
       if !reviews.is_empty() {
-         push(text_node("Tap a review's buttons to vote, report, block or delete it.", TextStyle::Muted, next_tag())?);
+         push(text_node(
+            "Tap a review's buttons to vote, report, block or delete it.",
+            TextStyle::Muted,
+            next_tag(),
+         )?);
       }
 
       let children = std::mem::take(&mut ui.children);
@@ -738,12 +816,9 @@ fn render(user: u64) {
 }
 
 async fn refresh(user: u64) {
-   let not_loaded = PROFILES.with_borrow(|profiles| {
-      profiles.get(&user).is_none_or(|known| !known.loaded)
-   });
-   if not_loaded
-      && let Err(err) = load(user).await
-   {
+   let not_loaded =
+      PROFILES.with_borrow(|profiles| profiles.get(&user).is_none_or(|known| !known.loaded));
+   if not_loaded && let Err(err) = load(user).await {
       PROFILES.with_borrow_mut(|profiles| {
          let known = profiles.entry(user).or_default();
          known.loaded = true;
@@ -754,7 +829,9 @@ async fn refresh(user: u64) {
       });
    }
    if PROFILES.with_borrow(|profiles| {
-      profiles.get(&user).is_some_and(|known| known.name.is_none())
+      profiles
+         .get(&user)
+         .is_some_and(|known| known.name.is_none())
    }) {
       let _ = username(user).await;
    }
@@ -762,25 +839,22 @@ async fn refresh(user: u64) {
 }
 
 async fn username(user: u64) -> Option<String> {
-   let known = PROFILES.with_borrow(|profiles| {
-      profiles.get(&user).and_then(|known| known.name.clone())
-   });
+   let known =
+      PROFILES.with_borrow(|profiles| profiles.get(&user).and_then(|known| known.name.clone()));
    if let Some(name) = known {
       return Some(name);
    }
    let response = discord_get(format!("/users/{user}")).await.ok()?;
-   let value: serde_json::Value = serde_json::from_str(&response.body).ok()?;
+   let value = sunbird::plugin::json::Value::parse(&response.body)?;
    let name = value
       .get("global_name")
-      .and_then(|name| name.as_str())
+      .and_then(|name| name.text())
       .filter(|name| !name.is_empty())
-      .map(str::to_owned)
       .or_else(|| {
          value
             .get("username")
-            .and_then(|name| name.as_str())
+            .and_then(|name| name.text())
             .filter(|name| !name.is_empty())
-            .map(str::to_owned)
       });
    PROFILES.with_borrow_mut(|profiles| {
       let known = profiles.entry(user).or_default();
@@ -789,7 +863,11 @@ async fn username(user: u64) -> Option<String> {
    name
 }
 
-async fn act<F: std::future::Future<Output = Result<(), String>>>(user: u64, reload: bool, work: F) {
+async fn act<F: std::future::Future<Output = Result<(), String>>>(
+   user: u64,
+   reload: bool,
+   work: F,
+) {
    let result = work.await;
    PROFILES.with_borrow_mut(|profiles| {
       let known = profiles.entry(user).or_default();
@@ -827,7 +905,13 @@ async fn submit_async(user: u64, comment: &str) {
       let reply = call::<Reply>(
          &format!("/users/{user}/reviews"),
          sunbird::plugin::http::Method::Put,
-         Some(serde_json::json!({ "comment": text_owned })),
+         Some(
+            &CommentBody {
+               token:   token(),
+               comment: text_owned,
+            }
+            .to_json(),
+         ),
       )
       .await?;
       toast(&reply.message.unwrap_or_else(|| "Review saved".to_owned()));
@@ -856,7 +940,9 @@ async fn vote(user: u64, review: &Review, up: bool) {
       return;
    }
    let current = PROFILES.with_borrow(|profiles| {
-      profiles.get(&user).and_then(|known| known.votes.get(&review.id).copied())
+      profiles
+         .get(&user)
+         .and_then(|known| known.votes.get(&review.id).copied())
    });
    let id = review.id;
    act(user, true, async move {
@@ -864,14 +950,20 @@ async fn vote(user: u64, review: &Review, up: bool) {
          call::<Reply>(
             &format!("/reviews/{id}/vote"),
             sunbird::plugin::http::Method::Delete,
-            Some(serde_json::json!({})),
+            Some(&EmptyBody { token: token() }.to_json()),
          )
          .await?;
       } else {
          call::<Reply>(
             &format!("/reviews/{id}/vote"),
             sunbird::plugin::http::Method::Post,
-            Some(serde_json::json!({ "isUpvote": up })),
+            Some(
+               &VoteBody {
+                  token:     token(),
+                  is_upvote: up,
+               }
+               .to_json(),
+            ),
          )
          .await?;
       }
@@ -893,12 +985,7 @@ async fn confirm(title: &str, message: &str, yes: &str) -> bool {
          danger: false,
       },
    ];
-   let picked = choose(
-      Some(title.to_owned()),
-      Some(message.to_owned()),
-      options,
-   )
-   .await;
+   let picked = choose(Some(title.to_owned()), Some(message.to_owned()), options).await;
    picked == Some(0)
 }
 
@@ -921,10 +1008,20 @@ async fn report(user: u64, review: &Review) {
       let reply = call::<Reply>(
          "/reports",
          sunbird::plugin::http::Method::Post,
-         Some(serde_json::json!({ "reviewid": id })),
+         Some(
+            &ReviewIdBody {
+               token:    token(),
+               reviewid: id,
+            }
+            .to_json(),
+         ),
       )
       .await?;
-      toast(&reply.message.unwrap_or_else(|| "Review reported".to_owned()));
+      toast(
+         &reply
+            .message
+            .unwrap_or_else(|| "Review reported".to_owned()),
+      );
       Ok(())
    })
    .await;
@@ -950,7 +1047,14 @@ async fn block(user: u64, review: &Review) {
       let reply = call::<Reply>(
          "/blocks",
          sunbird::plugin::http::Method::Patch,
-         Some(serde_json::json!({ "action": "block", "discordId": discord_id })),
+         Some(
+            &ActionBody {
+               token:      token(),
+               action:     "block".to_owned(),
+               discord_id,
+            }
+            .to_json(),
+         ),
       )
       .await?;
       toast(&reply.message.unwrap_or_else(|| "Blocked".to_owned()));
@@ -972,7 +1076,13 @@ async fn delete_review(user: u64, review: &Review) {
       let reply = call::<Reply>(
          "/users/0/reviews",
          sunbird::plugin::http::Method::Delete,
-         Some(serde_json::json!({ "reviewid": id })),
+         Some(
+            &ReviewIdBody {
+               token:    token(),
+               reviewid: id,
+            }
+            .to_json(),
+         ),
       )
       .await?;
       toast(&reply.message.unwrap_or_else(|| "Review deleted".to_owned()));
@@ -986,13 +1096,7 @@ async fn show_blocks() {
       toast("Log in to ReviewDB first");
       return;
    }
-   match call::<BlocksReply>(
-      "/blocks",
-      sunbird::plugin::http::Method::Get,
-      None,
-   )
-   .await
-   {
+   match call::<BlocksReply>("/blocks", sunbird::plugin::http::Method::Get, None).await {
       Ok(reply) => {
          let users = reply.users;
          if users.is_empty() {
@@ -1001,10 +1105,12 @@ async fn show_blocks() {
          }
          let options = users
             .iter()
-            .map(|user| UiChoice {
-               label:  user.username.clone(),
-               icon:   None,
-               danger: false,
+            .map(|user| {
+               UiChoice {
+                  label:  user.username.clone(),
+                  icon:   None,
+                  danger: false,
+               }
             })
             .collect::<Vec<_>>();
          let picked = choose(Some("Tap someone to unblock".to_owned()), None, options).await;
@@ -1028,7 +1134,14 @@ async fn show_blocks() {
          match call::<Reply>(
             "/blocks",
             sunbird::plugin::http::Method::Patch,
-            Some(serde_json::json!({ "action": "unblock", "discordId": discord_id })),
+            Some(
+               &ActionBody {
+                  token:      token(),
+                  action:     "unblock".to_owned(),
+                  discord_id,
+               }
+               .to_json(),
+            ),
          )
          .await
          {
@@ -1059,7 +1172,7 @@ async fn check_inbox() {
    let reply = match call::<MeReply>(
       "/users",
       sunbird::plugin::http::Method::Post,
-      Some(serde_json::json!({})),
+      Some(&EmptyBody { token: token() }.to_json()),
    )
    .await
    {
@@ -1070,15 +1183,12 @@ async fn check_inbox() {
       },
    };
    let last = storage::get("lastReviewId")
-      .and_then(|json| serde_json::from_str::<u64>(&json).ok())
+      .and_then(|json| u64::parse(&json))
       .unwrap_or(0);
    if let Some(last_review_id) = reply.last_review_id
       && last_review_id > last
    {
-      let Ok(json) = serde_json::to_string(&last_review_id) else {
-         return;
-      };
-      let _ = storage::set("lastReviewId", &json);
+      let _ = storage::set("lastReviewId", &last_review_id.to_json());
       if last != 0 {
          toast("You have new reviews on your profile");
       }
@@ -1097,7 +1207,7 @@ async fn check_inbox() {
       let _ = call::<Reply>(
          &format!("/notifications?id={}", notice.id),
          sunbird::plugin::http::Method::Patch,
-         Some(serde_json::json!({})),
+         Some(&EmptyBody { token: token() }.to_json()),
       )
       .await;
    }
@@ -1118,24 +1228,35 @@ impl Plugin for ReviewDb {
             key:         "disableAds".to_owned(),
             title:       "Hide ReviewDB ads".to_owned(),
             description: None,
-            kind:        Kind::Switch(SwitchSpec { default: false, holds: None }),
+            kind:        Kind::Switch(SwitchSpec {
+               default: false,
+               holds:   None,
+            }),
          },
          Spec {
             key:         "disableWarnings".to_owned(),
             title:       "Hide ReviewDB warnings".to_owned(),
             description: None,
-            kind:        Kind::Switch(SwitchSpec { default: false, holds: None }),
+            kind:        Kind::Switch(SwitchSpec {
+               default: false,
+               holds:   None,
+            }),
          },
          Spec {
             key:         "notify".to_owned(),
             title:       "New review notices".to_owned(),
             description: Some("Say when someone reviewed you, at start".to_owned()),
-            kind:        Kind::Switch(SwitchSpec { default: true, holds: None }),
+            kind:        Kind::Switch(SwitchSpec {
+               default: true,
+               holds:   None,
+            }),
          },
          Spec {
             key:         "token".to_owned(),
             title:       "ReviewDB token".to_owned(),
-            description: Some("Only if logging in with Discord doesn't work: paste a token here".to_owned()),
+            description: Some(
+               "Only if logging in with Discord doesn't work: paste a token here".to_owned(),
+            ),
             kind:        Kind::Secret(String::new()),
          },
          Spec {

@@ -6,10 +6,6 @@ use std::{
    },
 };
 
-use serde::{
-   Deserialize,
-   Deserializer,
-};
 use sunbird::plugin::{
    gateway::{
       Event,
@@ -38,7 +34,7 @@ use sunbird::plugin::{
    },
 };
 
-const RED: u32 = 0xffed4245;
+const RED: u32 = 0xFFED4245;
 const CLOCK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20zm-1 5h2v5.4l3.6 2.1l-1 1.7L11 13.6z"/></svg>"#;
 const CLOCK_PNG: &str =
    "res://design_components_icon_native_redesign_generated_images_clockwarningicon";
@@ -51,35 +47,24 @@ enum Hook {
    MemberUpdate,
 }
 
-/// Discord sends ids as strings.
-fn id<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u64>, D::Error> {
-   Ok(Option::<&str>::deserialize(from)?.and_then(|text| text.parse().ok()))
-}
-
-#[derive(Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct User {
-   #[serde(default, deserialize_with = "id")]
    id: Option<u64>,
 }
 
-#[derive(Deserialize)]
-struct Member<'a> {
+#[derive(sunbird_sdk::FromJson)]
+struct Member {
    user:                         Option<User>,
-   #[serde(default, deserialize_with = "id")]
    user_id:                      Option<u64>,
-   #[serde(default, deserialize_with = "id")]
    guild_id:                     Option<u64>,
-   #[serde(borrow)]
-   communication_disabled_until: Option<&'a str>,
+   communication_disabled_until: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Message<'a> {
+#[derive(sunbird_sdk::FromJson)]
+struct Message {
    author:   Option<User>,
-   #[serde(default, deserialize_with = "id")]
    guild_id: Option<u64>,
-   #[serde(borrow)]
-   member:   Option<Member<'a>>,
+   member:   Option<Member>,
 }
 
 #[derive(Clone, Copy)]
@@ -118,12 +103,18 @@ fn unix_ms(stamp: &str) -> Option<u64> {
 }
 
 fn remember_member(state: &mut State, member: &Member, guild: Option<u64>, user: Option<u64>) {
-   let Some(user) = user.or(member.user_id).or(member.user.as_ref().and_then(|user| user.id))
+   let Some(user) = user
+      .or(member.user_id)
+      .or(member.user.as_ref().and_then(|user| user.id))
    else {
       return;
    };
    let key = (guild.or(member.guild_id).unwrap_or(0), user);
-   match member.communication_disabled_until.and_then(unix_ms) {
+   match member
+      .communication_disabled_until
+      .as_deref()
+      .and_then(unix_ms)
+   {
       Some(end) if end > now() => state.ends.insert(key, end),
       _ => state.ends.remove(&key),
    };
@@ -172,13 +163,13 @@ async fn first_text(query: &str, key: String) -> Option<String> {
    }
 }
 
-/// Reads message `id` and its author's member row from the client's cache. Member keys are
-/// `guild:user`, both zero-padded to 20 digits.
+/// Reads message `id` and its author's member row from the client's cache.
+/// Member keys are `guild:user`, both zero-padded to 20 digits.
 async fn read_cache(id: u64) {
    if !STATE.with_borrow(|state| state.authors.contains_key(&id)) {
       let query = "SELECT CAST(v AS TEXT) FROM messages WHERE k LIKE ? LIMIT 1";
       if let Some(text) = first_text(query, format!("%:{id:020}")).await
-         && let Ok(message) = serde_json::from_str::<Message>(&text)
+         && let Some(message) = Message::parse(&text)
       {
          remember_message(id, &message);
       }
@@ -195,7 +186,7 @@ async fn read_cache(id: u64) {
    }
    let query = "SELECT CAST(v AS TEXT) FROM members WHERE k = ? LIMIT 1";
    if let Some(text) = first_text(query, format!("{guild:020}:{user:020}")).await
-      && let Ok(member) = serde_json::from_str::<Member>(&text)
+      && let Some(member) = Member::parse(&text)
    {
       STATE.with_borrow_mut(|state| remember_member(state, &member, Some(guild), Some(user)));
    }
@@ -238,17 +229,16 @@ impl Plugin for ShowTimeoutDuration {
    }
 
    async fn gateway_event(tag: Hook, payload: &Payload) {
-      let raw = payload.raw_json();
+      let json = payload.json();
       match tag {
          Hook::MessageCreate | Hook::MessageUpdate => {
-            let (Some(id), Ok(message)) = (payload.id(), serde_json::from_str::<Message>(&raw))
-            else {
+            let (Some(id), Some(message)) = (payload.id(), Message::from_json(json)) else {
                return;
             };
             remember_message(id, &message);
          },
          Hook::MemberUpdate => {
-            let Ok(member) = serde_json::from_str::<Member>(&raw) else {
+            let Some(member) = Member::from_json(json) else {
                return;
             };
             STATE.with_borrow_mut(|state| remember_member(state, &member, None, None));
@@ -262,9 +252,7 @@ impl Plugin for ShowTimeoutDuration {
       let at = now();
       let end = STATE.with_borrow_mut(|state| {
          let author = state.authors.get(&id).copied();
-         let end = author.and_then(|author| {
-            state.ends.get(&(author.guild?, author.user)).copied()
-         });
+         let end = author.and_then(|author| state.ends.get(&(author.guild?, author.user)).copied());
          if end.is_none() && state.read.insert(id) {
             defer(Hook::Header.into(), id);
          }

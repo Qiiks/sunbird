@@ -1,10 +1,6 @@
 use std::cell::RefCell;
 
 use exports::sunbird::plugin::rewrite_handler;
-use serde_json::{
-   Value as Json,
-   json,
-};
 use sunbird::plugin::{
    discord::{
       Endpoint,
@@ -22,6 +18,7 @@ use sunbird::plugin::{
       Subscription,
    },
    host::now,
+   json::Value,
    rewrite::{
       intercept,
       intercept_raw,
@@ -63,6 +60,12 @@ thread_local! {
    static INTERCEPTORS: RefCell<Vec<Interceptor>> = const { RefCell::new(Vec::new()) };
 }
 
+#[derive(sunbird_sdk::ToJson)]
+struct Cache {
+   blocked: Vec<String>,
+   ignored: Vec<String>,
+}
+
 struct State {
    blocked: Vec<String>,
    ignored: Vec<String>,
@@ -86,18 +89,18 @@ impl State {
          || (Options::load().apply_to_ignored && self.ignored.iter().any(|id| id == user_id))
    }
 
-   fn apply_relationship(&mut self, rel: &Json) {
+   fn apply_relationship(&mut self, rel: &Value) {
       let Some(id) = relationship_id(rel) else {
          return;
       };
-      let blocked = rel.get("type").and_then(Json::as_u64) == Some(REL_BLOCKED);
+      let blocked = rel.get("type").and_then(|v| v.unsigned()) == Some(REL_BLOCKED);
       self.blocked.retain(|existing| existing != &id);
       if blocked {
          self.blocked.push(id.clone());
       }
       let ignored = rel
          .get("user_ignored")
-         .and_then(Json::as_bool)
+         .and_then(|v| v.boolean())
          .unwrap_or(false);
       self.ignored.retain(|existing| existing != &id);
       if ignored {
@@ -105,7 +108,7 @@ impl State {
       }
    }
 
-   fn remove_relationship(&mut self, rel: &Json) {
+   fn remove_relationship(&mut self, rel: &Value) {
       let Some(id) = relationship_id(rel) else {
          return;
       };
@@ -113,7 +116,7 @@ impl State {
       self.ignored.retain(|existing| existing != &id);
    }
 
-   fn replace_from_list(&mut self, list: &[Json]) {
+   fn replace_from_list(&mut self, list: &[Value]) {
       self.blocked.clear();
       self.ignored.clear();
       for rel in list {
@@ -121,7 +124,11 @@ impl State {
       }
       let _ = storage::set(
          CACHE_KEY,
-         &json!({ "blocked": self.blocked, "ignored": self.ignored }).to_string(),
+         &Cache {
+            blocked: self.blocked.clone(),
+            ignored: self.ignored.clone(),
+         }
+         .to_json(),
       );
    }
 
@@ -129,57 +136,85 @@ impl State {
       let Some(cached) = storage::get(CACHE_KEY) else {
          return;
       };
-      let Ok(cached) = serde_json::from_str::<Json>(&cached) else {
+      let Some(cached) = Value::parse(&cached) else {
          return;
       };
-      if let Some(blocked) = cached.get("blocked").and_then(Json::as_array) {
-         for id in blocked {
-            if let Some(id) = id.as_str() {
-               self.blocked.push(id.to_owned());
+      if let Some(blocked) = cached.get("blocked") {
+         for id in blocked.items() {
+            if let Some(id) = id.text() {
+               self.blocked.push(id);
             }
          }
       }
-      if let Some(ignored) = cached.get("ignored").and_then(Json::as_array) {
-         for id in ignored {
-            if let Some(id) = id.as_str() {
-               self.ignored.push(id.to_owned());
+      if let Some(ignored) = cached.get("ignored") {
+         for id in ignored.items() {
+            if let Some(id) = id.text() {
+               self.ignored.push(id);
             }
          }
       }
    }
 }
 
-fn snowflake_str(value: &Json) -> Option<String> {
-   match value {
-      Json::String(id) => Some(id.clone()),
-      Json::Number(id) => Some(id.to_string()),
-      _ => None,
+fn snowflake_str(value: &Value) -> Option<String> {
+   if value.kind() == sunbird::plugin::json::Kind::Text {
+      return value.text();
    }
+   value.unsigned().map(|id| id.to_string())
 }
 
-fn relationship_id(rel: &Json) -> Option<String> {
-   snowflake_str(rel.get("id")?).or_else(|| {
+fn relationship_id(rel: &Value) -> Option<String> {
+   snowflake_str(&rel.get("id")?).or_else(|| {
       rel.get("user")
          .and_then(|user| user.get("id"))
-         .and_then(snowflake_str)
+         .and_then(|id| snowflake_str(&id))
    })
 }
 
-fn author_id(message: &Json) -> Option<String> {
+fn author_id(message: &Value) -> Option<String> {
    message
       .get("author")
       .and_then(|author| author.get("id"))
-      .and_then(snowflake_str)
+      .and_then(|id| snowflake_str(&id))
 }
 
-fn visible(list: &[Json]) -> Vec<Json> {
+fn text_author_id(text: &str) -> Option<String> {
+   author_id(&Value::parse(text)?)
+}
+
+fn text_id(text: &str) -> Option<String> {
+   Value::parse(text).and_then(|v| v.get("id").and_then(|id| snowflake_str(&id)))
+}
+
+fn raw_visible(raw: &[String]) -> Vec<String> {
+   raw.iter()
+      .filter(|text| {
+         !STATE.with(|state| state.borrow().should_hide(text_author_id(text).as_deref()))
+      })
+      .cloned()
+      .collect()
+}
+
+fn visible(list: &[Value]) -> Vec<String> {
    list
       .iter()
       .filter(|message| {
          !STATE.with(|state| state.borrow().should_hide(author_id(message).as_deref()))
       })
-      .cloned()
+      .map(|message| message.to_text())
       .collect()
+}
+
+fn to_array_text(items: &[String]) -> String {
+   let mut out = String::from("[");
+   for (index, item) in items.iter().enumerate() {
+      if index > 0 {
+         out.push(',');
+      }
+      out.push_str(item);
+   }
+   out.push(']');
+   out
 }
 
 fn query_value(query: &[(String, String)], key: &str) -> Option<String> {
@@ -194,19 +229,20 @@ async fn load_relationships() -> Result<(), String> {
    if !(200..300).contains(&response.status) {
       return Err(format!("relationships HTTP {}", response.status));
    }
-   let Ok(data) = serde_json::from_str::<Json>(&response.body) else {
+   let Some(data) = Value::parse(&response.body) else {
       return Err("relationships JSON".to_owned());
    };
-   if let Some(list) = data.as_array() {
-      STATE.with_borrow_mut(|state| state.replace_from_list(list));
+   if data.kind() == sunbird::plugin::json::Kind::Array {
+      STATE.with_borrow_mut(|state| state.replace_from_list(&data.items()));
    }
    Ok(())
 }
 
-async fn full_page(channel_path: &str, direction: &str, page: &[Json]) -> Option<Vec<Json>> {
+async fn full_page(channel_path: &str, direction: &str, page: &[Value]) -> Option<Vec<String>> {
+   let texts: Vec<String> = page.iter().map(|value| value.to_text()).collect();
    let started = now();
    let mut kept = visible(page);
-   let mut raw = page.to_vec();
+   let mut raw: Vec<String> = texts;
    for _ in 0..TOP_UP_PAGES {
       if kept.len() >= page.len() {
          break;
@@ -215,13 +251,9 @@ async fn full_page(channel_path: &str, direction: &str, page: &[Json]) -> Option
          return None;
       }
       let anchor = if direction == "before" {
-         raw.last()
-            .and_then(|message| message.get("id"))
-            .and_then(snowflake_str)
+         raw.last().and_then(|text| text_id(text))
       } else {
-         raw.first()
-            .and_then(|message| message.get("id"))
-            .and_then(snowflake_str)
+         raw.first().and_then(|text| text_id(text))
       };
       let anchor = anchor?;
       let response =
@@ -231,12 +263,15 @@ async fn full_page(channel_path: &str, direction: &str, page: &[Json]) -> Option
       if !(200..300).contains(&response.status) {
          return None;
       }
-      let Ok(more) = serde_json::from_str::<Json>(&response.body) else {
+      let Some(more) = Value::parse(&response.body) else {
          return None;
       };
-      let more = more.as_array()?;
-      raw = more.to_vec();
-      let more_visible = visible(more);
+      if more.kind() != sunbird::plugin::json::Kind::Array {
+         return None;
+      }
+      let more: Vec<String> = more.items().iter().map(|item| item.to_text()).collect();
+      raw = more;
+      let more_visible: Vec<String> = raw_visible(&raw);
       if direction == "before" {
          kept.extend(more_visible);
       } else {
@@ -315,10 +350,7 @@ impl Plugin for NoBlockedMessages {
    }
 
    fn rewrite(tag: Hook, payload: &Payload) -> rewrite_handler::Verdict {
-      let raw = payload.raw_json();
-      let Ok(json) = serde_json::from_str::<Json>(&raw) else {
-         return rewrite_handler::Verdict::Keep;
-      };
+      let json = payload.json();
       match tag {
          Hook::MessageCreate | Hook::MessageUpdate => {
             if STATE.with(|state| state.borrow().should_hide(author_id(&json).as_deref())) {
@@ -350,11 +382,11 @@ impl Plugin for NoBlockedMessages {
             return None;
          }
          let text = body.text()?;
-         let Ok(data) = serde_json::from_str::<Json>(&text) else {
+         let Some(data) = Value::parse(&text) else {
             return None;
          };
-         if let Some(list) = data.as_array() {
-            STATE.with_borrow_mut(|state| state.replace_from_list(list));
+         if data.kind() == sunbird::plugin::json::Kind::Array {
+            STATE.with_borrow_mut(|state| state.replace_from_list(&data.items()));
          }
          return None;
       }
@@ -373,12 +405,16 @@ impl Plugin for NoBlockedMessages {
          return None;
       }
       let text = body.text()?;
-      let Ok(list) = serde_json::from_str::<Json>(&text) else {
+      let Some(list) = Value::parse(&text) else {
          return None;
       };
-      let list = list.as_array()?;
-      let page = list.clone();
-      if visible(&page).len() == page.len() {
+      if list.kind() != sunbird::plugin::json::Kind::Array {
+         return None;
+      }
+      let list = list.items();
+      let page: Vec<String> = list.iter().map(|value| value.to_text()).collect();
+      let page_values: Vec<Value> = list;
+      if visible(&page_values).len() == page_values.len() {
          return None;
       }
       let query = &request.query;
@@ -388,7 +424,7 @@ impl Plugin for NoBlockedMessages {
       if page.len() < limit {
          return Some(Response {
             status,
-            body: json!(visible(&page)).to_string(),
+            body: to_array_text(&visible(&page_values)),
          });
       }
       if query_value(query, "around").is_some() {
@@ -401,10 +437,10 @@ impl Plugin for NoBlockedMessages {
       } else {
          "before"
       };
-      let filled = full_page(&channel_path, direction, &page).await?;
+      let filled = full_page(&channel_path, direction, &page_values).await?;
       Some(Response {
          status,
-         body: json!(filled).to_string(),
+         body: to_array_text(&filled),
       })
    }
 }

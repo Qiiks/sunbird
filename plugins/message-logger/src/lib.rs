@@ -6,14 +6,6 @@ use std::{
    },
 };
 
-use serde::{
-   Deserialize,
-   Serialize,
-};
-use serde_json::{
-   Value as Json,
-   json,
-};
 use sunbird::plugin::{
    discord::{
       Endpoint,
@@ -78,53 +70,54 @@ struct Options {
       description = "Keep deleted messages, in red",
       default = true
    )]
-   keep_deleted: bool,
+   keep_deleted:         bool,
    #[setting(
       key = "keepEdits",
       title = "Keep edit history",
       description = "Show earlier versions under edited messages",
       default = true
    )]
-   keep_edits: bool,
+   keep_edits:           bool,
    #[setting(
       key = "keepAttachments",
       title = "Keep removed attachments",
       description = "Leave attachments an edit took off the message in place",
       default = true
    )]
-   keep_attachments: bool,
+   keep_attachments:     bool,
    #[setting(
       key = "ignoreBots",
       title = "Ignore bots",
       description = "Skip messages sent by bots",
       default = true
    )]
-   ignore_bots: bool,
+   ignore_bots:          bool,
    #[setting(
       key = "ignoreUsers",
       title = "Ignored users",
       description = "User IDs separated by commas or spaces",
       default = ""
    )]
-   ignore_users: String,
+   ignore_users:         String,
    #[setting(
       key = "ignoreChannels",
       title = "Ignored channels",
       description = "Channel IDs separated by commas or spaces",
       default = ""
    )]
-   ignore_channels: String,
+   ignore_channels:      String,
    #[setting(
       key = "ignoreGuilds",
       title = "Ignored servers",
       description = "Server IDs separated by commas or spaces",
       default = ""
    )]
-   ignore_guilds: String,
+   ignore_guilds:        String,
    #[setting(
       key = "keepAcrossRestarts",
       title = "Keep history across restarts",
-      description = "Save deleted messages and edit history on this device. Turning it off erases what was saved",
+      description = "Save deleted messages and edit history on this device. Turning it off erases \
+                     what was saved",
       default = false
    )]
    keep_across_restarts: bool,
@@ -134,7 +127,7 @@ struct Options {
       description = "0 keeps it until newer history pushes it out",
       default = 30.0
    )]
-   days_to_keep: f64,
+   days_to_keep:         f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
@@ -151,50 +144,98 @@ enum Hook {
 }
 
 const EPHEMERAL: u64 = 64;
-const RED: u32 = 0xfff23f43;
+const RED: u32 = 0xFFF23F43;
 const LIMIT: usize = 8192;
 const SAVED: &str = "history:";
 const SAVED_LIMIT: usize = 512;
 const SAVED_CHARS: usize = 1_000_000;
 const DAY: u64 = 86_400_000;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
 struct AttachmentData {
    id:       u64,
    filename: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
 struct Change {
    text:    String,
    removed: bool,
    at:      u64,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
 struct Entry {
-   content:    String,
+   #[json(default)]
+   content:     String,
+   #[json(default)]
    attachments: Vec<AttachmentData>,
-   changes:    Vec<Change>,
-   deleted_at: Option<u64>,
-   channel:    Option<u64>,
-   guild:      Option<u64>,
-   author:     Option<u64>,
-   message:    Option<Json>,
-   repainted:  bool,
+   #[json(default)]
+   changes:     Vec<Change>,
+   deleted_at:  Option<u64>,
+   channel:     Option<u64>,
+   guild:       Option<u64>,
+   author:      Option<u64>,
+   message:     Option<String>,
+   #[json(default)]
+   repainted:   bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
 struct SavedRow {
-   id:         u64,
-   content:    String,
+   id:          u64,
+   content:     String,
    attachments: Vec<AttachmentData>,
-   changes:    Vec<Change>,
-   deleted_at: Option<u64>,
-   channel:    Option<u64>,
-   guild:      Option<u64>,
-   author:     Option<u64>,
-   message:    Option<Json>,
+   changes:     Vec<Change>,
+   deleted_at:  Option<u64>,
+   channel:     Option<u64>,
+   guild:       Option<u64>,
+   author:      Option<u64>,
+   message:     Option<String>,
+}
+
+#[derive(sunbird_sdk::ToJson)]
+struct AuthorLite {
+   id:       Option<u64>,
+   username: Option<String>,
+   bot:      bool,
+}
+
+#[derive(sunbird_sdk::ToJson)]
+struct AttachmentLite {
+   id:           Option<u64>,
+   filename:     Option<String>,
+   content_type: Option<String>,
+   url:          Option<String>,
+   proxy_url:    Option<String>,
+   title:        Option<String>,
+   flags:        u64,
+}
+
+#[derive(sunbird_sdk::ToJson)]
+struct MessageLite {
+   id:          Option<u64>,
+   channel_id:  Option<u64>,
+   guild_id:    Option<u64>,
+   content:     Option<String>,
+   flags:       u64,
+   nonce:       Option<String>,
+   author:      Option<AuthorLite>,
+   attachments: Vec<String>,
+}
+
+#[derive(sunbird_sdk::ToJson)]
+struct RemovedAttachment {
+   id:       u64,
+   filename: String,
+}
+
+#[derive(sunbird_sdk::ToJson)]
+struct Repainted {
+   id:         u64,
+   channel_id: Option<u64>,
+   #[json(skip_if_none)]
+   guild_id:   Option<u64>,
 }
 
 thread_local! {
@@ -227,7 +268,8 @@ fn is_desktop() -> bool {
 }
 
 fn ids(text: &str) -> Vec<String> {
-   text.split(|c: char| c == ',' || c.is_ascii_whitespace())
+   text
+      .split(|c: char| c == ',' || c.is_ascii_whitespace())
       .filter(|part| !part.is_empty())
       .map(String::from)
       .collect()
@@ -248,9 +290,7 @@ fn ignored(message: &Message) -> bool {
    if message.flags() & EPHEMERAL != 0 {
       return true;
    }
-   if options.ignore_bots
-      && message.author().is_some_and(|author| author.bot())
-   {
+   if options.ignore_bots && message.author().is_some_and(|author| author.bot()) {
       return true;
    }
    ignored_place(
@@ -260,36 +300,38 @@ fn ignored(message: &Message) -> bool {
    )
 }
 
-fn attachment_json(attachment: &Attachment) -> Json {
-   json!({
-      "id": attachment.id(),
-      "filename": attachment.filename(),
-      "content_type": attachment.content_type(),
-      "url": attachment.url(),
-      "proxy_url": attachment.proxy_url(),
-      "title": attachment.title(),
-      "flags": attachment.flags(),
-   })
+fn attachment_json(attachment: &Attachment) -> String {
+   let lite = AttachmentLite {
+      id:           attachment.id(),
+      filename:     attachment.filename(),
+      content_type: attachment.content_type(),
+      url:          attachment.url(),
+      proxy_url:    attachment.proxy_url(),
+      title:        attachment.title(),
+      flags:        attachment.flags(),
+   };
+   lite.to_json()
 }
 
-fn message_json(message: &Message) -> Json {
+fn message_json(message: &Message) -> String {
    let author = message.author().map(|author| {
-      json!({
-         "id": author.id(),
-         "username": author.username(),
-         "bot": author.bot(),
-      })
+      AuthorLite {
+         id:       author.id(),
+         username: author.username(),
+         bot:      author.bot(),
+      }
    });
-   json!({
-      "id": message.id(),
-      "channel_id": message.channel(),
-      "guild_id": message.guild(),
-      "content": message.content(),
-      "flags": message.flags(),
-      "nonce": message.nonce(),
-      "author": author,
-      "attachments": message.attachments().iter().map(attachment_json).collect::<Vec<_>>(),
-   })
+   let lite = MessageLite {
+      id: message.id(),
+      channel_id: message.channel(),
+      guild_id: message.guild(),
+      content: message.content(),
+      flags: message.flags(),
+      nonce: message.nonce(),
+      author,
+      attachments: message.attachments().iter().map(attachment_json).collect(),
+   };
+   lite.to_json()
 }
 
 fn remember(message: &Message) {
@@ -320,7 +362,10 @@ fn remember(message: &Message) {
          .collect();
       entry.channel = message.channel().or(entry.channel);
       entry.guild = message.guild().or(entry.guild);
-      entry.author = message.author().and_then(|author| author.id()).or(entry.author);
+      entry.author = message
+         .author()
+         .and_then(|author| author.id())
+         .or(entry.author);
       entry.message = Some(message_json(message));
    });
 }
@@ -350,22 +395,32 @@ fn save() {
    } else {
       30
    };
-   let cutoff = if days > 0 { now().saturating_sub(days * DAY) } else { 0 };
+   let cutoff = if days > 0 {
+      now().saturating_sub(days * DAY)
+   } else {
+      0
+   };
    let mut rows = STATE.with_borrow(|state| {
       let mut rows = state
          .seen
          .iter()
          .filter(|(_, entry)| has_history(entry) && last_at(entry) >= cutoff)
-         .map(|(id, entry)| SavedRow {
-            id:         id.to_owned(),
-            content:    entry.content.clone(),
-            attachments: entry.attachments.clone(),
-            changes:    entry.changes.clone(),
-            deleted_at: entry.deleted_at,
-            channel:    entry.channel,
-            guild:      entry.guild,
-            author:     entry.author,
-            message:    if entry.deleted_at.is_some() { entry.message.clone() } else { None },
+         .map(|(id, entry)| {
+            SavedRow {
+               id:          id.to_owned(),
+               content:     entry.content.clone(),
+               attachments: entry.attachments.clone(),
+               changes:     entry.changes.clone(),
+               deleted_at:  entry.deleted_at,
+               channel:     entry.channel,
+               guild:       entry.guild,
+               author:      entry.author,
+               message:     if entry.deleted_at.is_some() {
+                  entry.message.clone()
+               } else {
+                  None
+               },
+            }
          })
          .collect::<Vec<_>>();
       rows.sort_by_key(last_at_row);
@@ -374,7 +429,7 @@ fn save() {
       }
       rows
    });
-   while !rows.is_empty() && serde_json::to_string(&rows).map(|text| text.len()).unwrap_or(0) > SAVED_CHARS {
+   while !rows.is_empty() && rows.to_json().len() > SAVED_CHARS {
       let drop = rows.len().div_ceil(8);
       rows.drain(..drop);
    }
@@ -383,13 +438,8 @@ fn save() {
       storage::delete(&key);
       return;
    }
-   match serde_json::to_string(&rows) {
-      Ok(text) => {
-         if let Err(err) = storage::set(&key, &text) {
-            write(Level::Warn, &format!("saving history: {err}"));
-         }
-      },
-      Err(err) => write(Level::Warn, &format!("saving history: {err}")),
+   if let Err(err) = storage::set(&key, &rows.to_json()) {
+      write(Level::Warn, &format!("saving history: {err}"));
    }
 }
 
@@ -434,7 +484,7 @@ fn bind(id: Option<u64>) {
    let Some(text) = storage::get(&key) else {
       return;
    };
-   let Ok(rows) = serde_json::from_str::<Vec<SavedRow>>(&text) else {
+   let Some(rows) = Vec::<SavedRow>::parse(&text) else {
       return;
    };
    STATE.with_borrow_mut(|state| {
@@ -448,21 +498,21 @@ fn bind(id: Option<u64>) {
          if ignored_place(row.author, row.channel, row.guild) {
             continue;
          }
-         let message = row.message.filter(|message| message.get("id").and_then(Json::as_u64) == Some(row.id));
-         state.seen.insert(
-            row.id,
-            Entry {
-               content:    row.content,
-               attachments: row.attachments,
-               changes:    row.changes,
-               deleted_at: row.deleted_at,
-               channel:    row.channel,
-               guild:      row.guild,
-               author:     row.author,
-               message,
-               repainted:  false,
-            },
-         );
+         let message = row.message.filter(|message| {
+            sunbird::plugin::json::Value::parse(message)
+               .is_some_and(|value| value.get("id").and_then(|id| id.unsigned()) == Some(row.id))
+         });
+         state.seen.insert(row.id, Entry {
+            content: row.content,
+            attachments: row.attachments,
+            changes: row.changes,
+            deleted_at: row.deleted_at,
+            channel: row.channel,
+            guild: row.guild,
+            author: row.author,
+            message,
+            repainted: false,
+         });
       }
    });
 }
@@ -486,11 +536,28 @@ fn history_text(entry: &Entry) -> String {
          if change.removed {
             format!("Removed {} · {}", change.text, clock(change.at))
          } else {
-            format!("{} · edited {}", if change.text.is_empty() { "(empty)" } else { &change.text }, clock(change.at))
+            format!(
+               "{} · edited {}",
+               if change.text.is_empty() {
+                  "(empty)"
+               } else {
+                  &change.text
+               },
+               clock(change.at)
+            )
          }
       })
       .collect::<Vec<_>>()
       .join("\n")
+}
+
+fn is_deleted(id: u64) -> bool {
+   STATE.with_borrow(|state| {
+      state
+         .seen
+         .get(&id)
+         .is_some_and(|entry| entry.deleted_at.is_some())
+   })
 }
 
 fn mark_deleted(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
@@ -506,15 +573,15 @@ fn mark_deleted(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
             return None;
          }
          entry.insert(Entry {
-            content:    String::new(),
+            content: String::new(),
             attachments: Vec::new(),
-            changes:    Vec::new(),
+            changes: Vec::new(),
             deleted_at: None,
             channel,
             guild,
-            author:     None,
-            message:    None,
-            repainted:  false,
+            author: None,
+            message: None,
+            repainted: false,
          });
          if state.seen.len() > LIMIT {
             let oldest = state.seen.keys().next().copied();
@@ -541,7 +608,12 @@ fn mark_deleted(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
             decorator.invalidate(Some(id));
          }
       });
-      let has_changes = STATE.with_borrow(|state| state.seen.get(&id).is_some_and(|entry| !entry.changes.is_empty()));
+      let has_changes = STATE.with_borrow(|state| {
+         state
+            .seen
+            .get(&id)
+            .is_some_and(|entry| !entry.changes.is_empty())
+      });
       if has_changes {
          HISTORY.with_borrow(|decorator| {
             if let Some(decorator) = decorator.as_ref() {
@@ -563,14 +635,12 @@ fn mark_deleted(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
          true
       });
       if repainted {
-         let mut payload = json!({
-            "id": id,
-            "channel_id": channel,
-         });
-         if let Some(guild) = guild {
-            payload["guild_id"] = json!(guild);
-         }
-         let _ = enqueue(Event::MessageUpdate, &payload.to_string());
+         let payload = Repainted {
+            id,
+            channel_id: channel,
+            guild_id: guild,
+         };
+         let _ = enqueue(Event::MessageUpdate, &payload.to_json());
       }
    }
    true
@@ -613,9 +683,9 @@ fn query_pairs(request: &DiscordRequest) -> Vec<(String, String)> {
 
 fn deleted_in(
    channel_id: u64,
-   page: &[Json],
+   page: &[sunbird::plugin::json::Value],
    query: &[(String, String)],
-) -> Vec<Json> {
+) -> Vec<sunbird::plugin::json::Value> {
    let options = Options::load();
    if !options.keep_deleted {
       return Vec::new();
@@ -628,13 +698,22 @@ fn deleted_in(
    let full = page.len() >= limit;
    let span = page
       .iter()
-      .filter_map(|message| message.get("id").and_then(Json::as_u64))
+      .filter_map(|message| message.get("id").and_then(|id| id.unsigned()))
       .collect::<Vec<_>>();
    let oldest = span.iter().copied().min();
    let newest = span.iter().copied().max();
-   let before = query.iter().find(|(key, _)| key == "before").map(|(_, value)| value.clone());
-   let after = query.iter().find(|(key, _)| key == "after").map(|(_, value)| value.clone());
-   let around = query.iter().find(|(key, _)| key == "around").map(|(_, value)| value.clone());
+   let before = query
+      .iter()
+      .find(|(key, _)| key == "before")
+      .map(|(_, value)| value.clone());
+   let after = query
+      .iter()
+      .find(|(key, _)| key == "after")
+      .map(|(_, value)| value.clone());
+   let around = query
+      .iter()
+      .find(|(key, _)| key == "around")
+      .map(|(_, value)| value.clone());
    let mut low = if full { oldest } else { None };
    let mut high: Option<u64> = None;
    if let Some(after) = after {
@@ -652,7 +731,7 @@ fn deleted_in(
    }
    let shown = page
       .iter()
-      .filter_map(|message| message.get("id").and_then(Json::as_u64))
+      .filter_map(|message| message.get("id").and_then(|id| id.unsigned()))
       .collect::<HashSet<_>>();
    STATE.with_borrow(|state| {
       state
@@ -671,14 +750,22 @@ fn deleted_in(
             let at = **id;
             (low.is_none() || at > low.unwrap()) && (high.is_none() || at < high.unwrap())
          })
-         .filter_map(|(_, entry)| entry.message.clone())
+         .filter_map(|(_, entry)| {
+            entry
+               .message
+               .clone()
+               .and_then(|text| sunbird::plugin::json::Value::parse(&text))
+         })
          .collect()
    })
 }
 
-fn newest_first(a: &Json, b: &Json) -> std::cmp::Ordering {
-   let a_id = a.get("id").and_then(Json::as_u64).unwrap_or(0);
-   let b_id = b.get("id").and_then(Json::as_u64).unwrap_or(0);
+fn newest_first(
+   a: &sunbird::plugin::json::Value,
+   b: &sunbird::plugin::json::Value,
+) -> std::cmp::Ordering {
+   let a_id = a.get("id").and_then(|id| id.unsigned()).unwrap_or(0);
+   let b_id = b.get("id").and_then(|id| id.unsigned()).unwrap_or(0);
    b_id.cmp(&a_id)
 }
 
@@ -778,35 +865,47 @@ impl Plugin for MessageLogger {
                   }
                }
             }
-            let mut changes = old.as_ref().map(|entry| entry.changes.clone()).unwrap_or_default();
+            let mut changes = old
+               .as_ref()
+               .map(|entry| entry.changes.clone())
+               .unwrap_or_default();
             let known = changes.len();
             if let Some(old) = &old
                && old.content != content
             {
                changes.push(Change {
-                  text:    old.content.clone(),
+                  text: old.content.clone(),
                   removed: false,
                   at,
                });
             }
             let keep_attachments = Options::load().keep_attachments;
             if !removed.is_empty() && keep_attachments {
-               let mut value = message_json(&message);
+               let Some(value) = sunbird::plugin::json::Value::parse(&message_json(&message))
+               else {
+                  return Verdict::Keep;
+               };
                let mut attachments = value
                   .get("attachments")
-                  .and_then(Json::as_array)
-                  .cloned()
+                  .map(|value| value.items())
                   .unwrap_or_default();
                for attachment in &removed {
-                  attachments.push(json!({
-                     "id": attachment.id,
-                     "filename": attachment.filename,
-                  }));
+                  let lite = RemovedAttachment {
+                     id:       attachment.id,
+                     filename: attachment.filename.clone(),
+                  };
+                  if let Some(value) = sunbird::plugin::json::Value::parse(&lite.to_json()) {
+                     attachments.push(value);
+                  }
                }
-               value["attachments"] = Json::Array(attachments);
-               let _ = set_raw_json(payload, &value.to_string());
+               value.set("attachments", &attachments.to_json());
+               let _ = set_raw_json(payload, &value.to_text());
                changes.push(Change {
-                  text:    removed.iter().map(|attachment| attachment.filename.clone()).collect::<Vec<_>>().join(", "),
+                  text: removed
+                     .iter()
+                     .map(|attachment| attachment.filename.clone())
+                     .collect::<Vec<_>>()
+                     .join(", "),
                   removed: true,
                   at,
                });
@@ -826,7 +925,10 @@ impl Plugin for MessageLogger {
                   .collect();
                entry.channel = Some(channel);
                entry.guild = message.guild().or(entry.guild);
-               entry.author = message.author().and_then(|author| author.id()).or(entry.author);
+               entry.author = message
+                  .author()
+                  .and_then(|author| author.id())
+                  .or(entry.author);
                entry.message = Some(message_json(&message));
                entry.changes = changes.clone();
             });
@@ -849,31 +951,32 @@ impl Plugin for MessageLogger {
             let Some(id) = message.id() else {
                return Verdict::Keep;
             };
-            if Options::load().keep_deleted && mark_deleted(id, message.channel(), message.guild()) {
-               save();
-               return Verdict::Drop;
+            if !Options::load().keep_deleted {
+               return Verdict::Keep;
             }
-            Verdict::Keep
+            if mark_deleted(id, message.channel(), message.guild()) {
+               save();
+            }
+            if is_deleted(id) {
+               Verdict::Drop
+            } else {
+               Verdict::Keep
+            }
          },
          Hook::Bulk => {
-            let raw = payload.raw_json();
-            let Ok(bulk) = serde_json::from_str::<Json>(&raw) else {
-               return Verdict::Keep;
-            };
+            let bulk = payload.json();
             if !Options::load().keep_deleted {
                return Verdict::Keep;
             }
             let ids = bulk
                .get("ids")
-               .and_then(Json::as_array)
-               .map(|ids| {
-                  ids.iter()
-                     .filter_map(|id| id.as_u64().or_else(|| id.as_str().and_then(|text| text.parse::<u64>().ok())))
-                     .collect::<Vec<_>>()
-               })
-               .unwrap_or_default();
-            let channel = bulk.get("channel_id").and_then(Json::as_u64);
-            let guild = bulk.get("guild_id").and_then(Json::as_u64);
+               .map(|ids| ids.items())
+               .unwrap_or_default()
+               .iter()
+               .filter_map(|id| id.unsigned())
+               .collect::<Vec<_>>();
+            let channel = bulk.get("channel_id").and_then(|id| id.unsigned());
+            let guild = bulk.get("guild_id").and_then(|id| id.unsigned());
             let mut remaining = Vec::new();
             let mut marked = 0;
             for id in ids {
@@ -890,9 +993,8 @@ impl Plugin for MessageLogger {
                return Verdict::Drop;
             }
             if marked > 0 {
-               let mut value = bulk.clone();
-               value["ids"] = Json::Array(remaining.into_iter().map(|id| json!(id)).collect());
-               let _ = set_raw_json(payload, &value.to_string());
+               bulk.set("ids", &remaining.to_json());
+               let _ = set_raw_json(payload, &bulk.to_text());
             }
             Verdict::Keep
          },
@@ -918,7 +1020,11 @@ impl Plugin for MessageLogger {
             Some(Rendered {
                pieces: vec![Piece {
                   text,
-                  color: if entry.deleted_at.is_some() { Some(RED) } else { None },
+                  color: if entry.deleted_at.is_some() {
+                     Some(RED)
+                  } else {
+                     None
+                  },
                   icons: Vec::new(),
                }],
                tint:   None,
@@ -951,28 +1057,36 @@ impl Plugin for MessageLogger {
                return None;
             }
             let text = body.text()?;
-            let Ok(list) = serde_json::from_str::<Json>(&text) else {
+            let Some(list) = sunbird::plugin::json::Value::parse(&text) else {
                return None;
             };
-            let items = list.as_array()?;
+            if list.kind() != sunbird::plugin::json::Kind::Array {
+               return None;
+            }
+            let items = list.items();
+            let page_len = items.len();
             let mut page = Vec::new();
             for item in items {
-               let Some(id) = item.get("id").and_then(Json::as_u64) else {
+               let Some(id) = item.get("id").and_then(|id| id.unsigned()) else {
                   continue;
                };
-               let Some(content) = item.get("content").and_then(Json::as_str) else {
+               let Some(content) = item.get("content").and_then(|content| content.text()) else {
                   continue;
                };
                let _ = (id, content);
-               page.push(item.clone());
-               let Some(message) = body.messages().into_iter().find(|message| message.id() == Some(id)) else {
+               page.push(item);
+               let Some(message) = body
+                  .messages()
+                  .into_iter()
+                  .find(|message| message.id() == Some(id))
+               else {
                   continue;
                };
                if !ignored(&message) && !STATE.with_borrow(|state| state.seen.contains_key(&id)) {
                   remember(&message);
                }
             }
-            if page.len() != items.len() {
+            if page.len() != page_len {
                return None;
             }
             let channel_id = request.channel.or_else(|| {
@@ -992,7 +1106,7 @@ impl Plugin for MessageLogger {
             merged.sort_by(newest_first);
             Some(Response {
                status,
-               body:   serde_json::to_string(&merged).unwrap_or_else(|_| "[]".to_owned()),
+               body: merged.to_json(),
             })
          },
          Hook::DeleteConfirm => {
@@ -1010,15 +1124,17 @@ impl Plugin for MessageLogger {
             if message.channel != Some(channel_id) {
                return None;
             }
-            if !mark_deleted(message_id, Some(channel_id), message.guild) {
+            // The gateway's MESSAGE_DELETE often lands first and marks it.
+            if mark_deleted(message_id, Some(channel_id), message.guild) {
+               save();
+            } else if !is_deleted(message_id) {
                return None;
             }
-            save();
-            let mut restored = message.message?;
-            if let Some(nonce) = restored.get_mut("nonce") {
-               *nonce = Json::Null;
-            }
-            let _ = enqueue(Event::MessageCreate, &restored.to_string());
+            let Some(restored) = sunbird::plugin::json::Value::parse(&message.message?) else {
+               return None;
+            };
+            restored.set("nonce", "null");
+            let _ = enqueue(Event::MessageCreate, &restored.to_text());
             None
          },
          _ => None,
@@ -1054,25 +1170,37 @@ fn define_settings() {
          key:         "keepDeleted".to_owned(),
          title:       "Keep deleted messages".to_owned(),
          description: Some("Keep deleted messages, in red".to_owned()),
-         kind:        Kind::Switch(SwitchSpec { default: true, holds: None }),
+         kind:        Kind::Switch(SwitchSpec {
+            default: true,
+            holds:   None,
+         }),
       },
       Spec {
          key:         "keepEdits".to_owned(),
          title:       "Keep edit history".to_owned(),
          description: Some("Show earlier versions under edited messages".to_owned()),
-         kind:        Kind::Switch(SwitchSpec { default: true, holds: None }),
+         kind:        Kind::Switch(SwitchSpec {
+            default: true,
+            holds:   None,
+         }),
       },
       Spec {
          key:         "keepAttachments".to_owned(),
          title:       "Keep removed attachments".to_owned(),
          description: Some("Leave attachments an edit took off the message in place".to_owned()),
-         kind:        Kind::Switch(SwitchSpec { default: true, holds: None }),
+         kind:        Kind::Switch(SwitchSpec {
+            default: true,
+            holds:   None,
+         }),
       },
       Spec {
          key:         "ignoreBots".to_owned(),
          title:       "Ignore bots".to_owned(),
          description: Some("Skip messages sent by bots".to_owned()),
-         kind:        Kind::Switch(SwitchSpec { default: true, holds: None }),
+         kind:        Kind::Switch(SwitchSpec {
+            default: true,
+            holds:   None,
+         }),
       },
       Spec {
          key:         "ignoreUsers".to_owned(),
@@ -1095,8 +1223,15 @@ fn define_settings() {
       Spec {
          key:         "keepAcrossRestarts".to_owned(),
          title:       "Keep history across restarts".to_owned(),
-         description: Some("Save deleted messages and edit history on this device. Turning it off erases what was saved".to_owned()),
-         kind:        Kind::Switch(SwitchSpec { default: false, holds: None }),
+         description: Some(
+            "Save deleted messages and edit history on this device. Turning it off erases what \
+             was saved"
+               .to_owned(),
+         ),
+         kind:        Kind::Switch(SwitchSpec {
+            default: false,
+            holds:   None,
+         }),
       },
       Spec {
          key:         "daysToKeep".to_owned(),

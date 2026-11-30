@@ -8,14 +8,6 @@ use std::{
 };
 
 use exports::sunbird::plugin::discord_write_handler::RequestVerdict;
-use serde::{
-   Deserialize,
-   Serialize,
-};
-use serde_json::{
-   Value as Json,
-   json,
-};
 use sunbird::plugin::{
    discord::{
       Endpoint,
@@ -36,6 +28,7 @@ use sunbird::plugin::{
       current_user,
       now,
    },
+   json::Value,
    log::{
       Level,
       write,
@@ -68,7 +61,7 @@ const GROUP_DM: u64 = 3;
 const SELF_ACTION_MS: u64 = 20 * 1000;
 const HISTORY_MAX: usize = 50;
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
 enum Kind {
    Friend,
    Request,
@@ -104,17 +97,17 @@ const KINDS: [(Kind, &str, &str, &str); 4] = [
    ),
 ];
 
-#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[derive(Clone, Debug, Default, sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
 struct Snapshot {
-   #[serde(default)]
+   #[json(default)]
    friends: BTreeMap<String, String>,
-   #[serde(default)]
+   #[json(default)]
    servers: BTreeMap<String, String>,
-   #[serde(default)]
+   #[json(default)]
    groups:  BTreeMap<String, String>,
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug)]
+#[derive(Clone, Debug, sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
 struct Entry {
    at:      u64,
    kind:    Kind,
@@ -176,28 +169,30 @@ fn plain(id: &str) -> Option<String> {
    })
 }
 
-fn string_id(json: &Json, key: &str) -> Option<String> {
-   match json.get(key)? {
-      Json::String(text) => plain(text),
-      Json::Number(number) => number.as_u64().map(|n| n.to_string()),
-      _ => None,
+fn snowflake_str(value: &Value) -> Option<String> {
+   if value.kind() == sunbird::plugin::json::Kind::Text {
+      return value.text().and_then(|text| plain(&text));
    }
+   value.unsigned().and_then(|n| plain(&n.to_string()))
 }
 
-fn person_name(user: Option<&Json>, id: &str) -> String {
-   let user = user.filter(|value| value.is_object());
-   let username = user
-      .and_then(|value| value.get("username"))
-      .and_then(Json::as_str);
-   let display = user
-      .and_then(|value| value.get("global_name"))
-      .and_then(Json::as_str);
+fn string_id(json: &Value, key: &str) -> Option<String> {
+   snowflake_str(&json.get(key)?)
+}
+
+fn person_name(username: Option<&str>, display: Option<&str>, id: &str) -> String {
    match (display, username) {
       (Some(display), Some(username)) if display != username => format!("{display} (@{username})"),
       (_, Some(username)) => format!("@{username}"),
       (Some(display), _) => display.to_owned(),
       (None, None) => format!("user {id}"),
    }
+}
+
+fn user_name(user: &Value, id: &str) -> String {
+   let username = user.get("username").and_then(|value| value.text());
+   let display = user.get("global_name").and_then(|value| value.text());
+   person_name(username.as_deref(), display.as_deref(), id)
 }
 
 fn json_extract(path: &str) -> String {
@@ -262,8 +257,7 @@ async fn load_cache() -> Result<(), String> {
          continue;
       };
       let (username, global) = user_names.get(&id).cloned().unwrap_or((None, None));
-      let user = json!({ "username": username, "global_name": global });
-      let name = person_name(Some(&user), &id);
+      let name = person_name(username.as_deref(), global.as_deref(), &id);
       people.insert(id, Person { typ, name });
    }
 
@@ -310,24 +304,17 @@ async fn load_cache() -> Result<(), String> {
       if name.is_empty() {
          let recipients_text = cell_opt(&groups_rows, "recipients", i);
          name = recipients_text
-            .and_then(|text| serde_json::from_str::<Vec<Json>>(&text).ok())
+            .and_then(|text| Value::parse(&text))
             .map(|ids| {
                let names: Vec<String> = ids
+                  .items()
                   .iter()
                   .take(3)
                   .map(|id| {
-                     let plain_id = plain(match id {
-                        Json::String(text) => text,
-                        Json::Number(number) => {
-                           return number.as_u64().map(|n| n.to_string()).unwrap_or_default();
-                        },
-                        _ => "",
-                     })
-                     .unwrap_or_default();
+                     let plain_id = snowflake_str(id).unwrap_or_default();
                      let (username, global) =
                         user_names.get(&plain_id).cloned().unwrap_or((None, None));
-                     let user = json!({ "username": username, "global_name": global });
-                     person_name(Some(&user), &plain_id)
+                     person_name(username.as_deref(), global.as_deref(), &plain_id)
                   })
                   .collect();
                format!("group with {}", names.join(", "))
@@ -367,10 +354,7 @@ fn save_snapshot() {
          return;
       };
       let snap = snapshot();
-      let Ok(json) = serde_json::to_string(&snap) else {
-         return;
-      };
-      let _ = storage::set(&format!("snapshot:{me}"), &json);
+      let _ = storage::set(&format!("snapshot:{me}"), &snap.to_json());
    });
 }
 
@@ -378,14 +362,11 @@ fn history(me: &str) -> Vec<Entry> {
    let Some(text) = storage::get(&format!("history:{me}")) else {
       return Vec::new();
    };
-   serde_json::from_str::<Vec<Entry>>(&text).unwrap_or_default()
+   Vec::<Entry>::parse(&text).unwrap_or_default()
 }
 
 fn save_history(me: &str, entries: &Vec<Entry>) {
-   let Ok(json) = serde_json::to_string(entries) else {
-      return;
-   };
-   let _ = storage::set(&format!("history:{me}"), &json);
+   let _ = storage::set(&format!("history:{me}"), &entries.to_json());
 }
 
 fn when(at: u64) -> String {
@@ -523,7 +504,7 @@ fn restore(kind: Kind, id: String, name: String) {
 
 struct Current {
    path: &'static str,
-   ids:  fn(&Json) -> Vec<String>,
+   ids:  fn(&Value) -> Vec<String>,
 }
 
 fn current_list(kind: Kind) -> Current {
@@ -532,23 +513,22 @@ fn current_list(kind: Kind) -> Current {
          Current {
             path: "/users/@me/relationships",
             ids:  |body| {
+               if body.kind() != sunbird::plugin::json::Kind::Array {
+                  return Vec::new();
+               }
                body
-                  .as_array()
-                  .map(|rows| {
-                     rows
-                        .iter()
-                        .filter(|row| row.get("type").and_then(Json::as_u64) == Some(FRIEND))
-                        .filter_map(|row| {
-                           string_id_value(row, "id").or_else(|| {
-                              row.get("user")
-                                 .and_then(|user| user.get("id"))
-                                 .and_then(Json::as_str)
-                                 .and_then(plain)
-                           })
-                        })
-                        .collect()
+                  .items()
+                  .iter()
+                  .filter(|row| row.get("type").and_then(|v| v.unsigned()) == Some(FRIEND))
+                  .filter_map(|row| {
+                     string_id_value(row, "id").or_else(|| {
+                        row.get("user")
+                           .and_then(|user| user.get("id"))
+                           .and_then(|id| id.text())
+                           .and_then(|text| plain(&text))
+                     })
                   })
-                  .unwrap_or_default()
+                  .collect()
             },
          }
       },
@@ -556,15 +536,14 @@ fn current_list(kind: Kind) -> Current {
          Current {
             path: "/users/@me/guilds?limit=200",
             ids:  |body| {
+               if body.kind() != sunbird::plugin::json::Kind::Array {
+                  return Vec::new();
+               }
                body
-                  .as_array()
-                  .map(|rows| {
-                     rows
-                        .iter()
-                        .filter_map(|row| string_id_value(row, "id"))
-                        .collect()
-                  })
-                  .unwrap_or_default()
+                  .items()
+                  .iter()
+                  .filter_map(|row| string_id_value(row, "id"))
+                  .collect()
             },
          }
       },
@@ -572,16 +551,15 @@ fn current_list(kind: Kind) -> Current {
          Current {
             path: "/users/@me/channels",
             ids:  |body| {
+               if body.kind() != sunbird::plugin::json::Kind::Array {
+                  return Vec::new();
+               }
                body
-                  .as_array()
-                  .map(|rows| {
-                     rows
-                        .iter()
-                        .filter(|row| row.get("type").and_then(Json::as_u64) == Some(GROUP_DM))
-                        .filter_map(|row| string_id_value(row, "id"))
-                        .collect()
-                  })
-                  .unwrap_or_default()
+                  .items()
+                  .iter()
+                  .filter(|row| row.get("type").and_then(|v| v.unsigned()) == Some(GROUP_DM))
+                  .filter_map(|row| string_id_value(row, "id"))
+                  .collect()
             },
          }
       },
@@ -594,12 +572,8 @@ fn current_list(kind: Kind) -> Current {
    }
 }
 
-fn string_id_value(row: &Json, key: &str) -> Option<String> {
-   match row.get(key)? {
-      Json::String(text) => plain(text),
-      Json::Number(number) => number.as_u64().map(|n| n.to_string()),
-      _ => None,
-   }
+fn string_id_value(row: &Value, key: &str) -> Option<String> {
+   snowflake_str(&row.get(key)?)
 }
 
 async fn current(kind: Kind) -> Option<HashSet<String>> {
@@ -610,7 +584,9 @@ async fn current(kind: Kind) -> Option<HashSet<String>> {
    if !(200..300).contains(&response.status) {
       return None;
    }
-   let body: Json = serde_json::from_str(&response.body).ok()?;
+   let Some(body) = Value::parse(&response.body) else {
+      return None;
+   };
    Some((list.ids)(&body).into_iter().collect())
 }
 
@@ -735,8 +711,8 @@ async fn refresh(check: bool) -> Result<(), String> {
       STATE.with_borrow_mut(|state| {
          state.me = Some(me.clone());
          if !state.previous.contains_key(me) {
-            let saved = storage::get(&format!("snapshot:{me}"))
-               .and_then(|text| serde_json::from_str::<Snapshot>(&text).ok());
+            let saved =
+               storage::get(&format!("snapshot:{me}")).and_then(|text| Snapshot::parse(&text));
             state.previous.insert(me.clone(), saved);
          }
       });
@@ -881,22 +857,22 @@ impl Plugin for RelationshipNotifier {
    }
 
    async fn gateway_event(tag: Hook, payload: &Payload) {
-      let raw = payload.raw_json();
-      let Ok(json) = serde_json::from_str::<Json>(&raw) else {
-         return;
-      };
+      let json = payload.json();
       match tag {
          Hook::RelationshipAdd => {
             let id = string_id(&json, "id").or_else(|| {
                json
                   .get("user")
                   .and_then(|user| user.get("id"))
-                  .and_then(Json::as_str)
-                  .and_then(plain)
+                  .and_then(|id| id.text())
+                  .and_then(|text| plain(&text))
             });
             if let Some(id) = id {
-               let typ = json.get("type").and_then(Json::as_u64).unwrap_or(0);
-               let name = person_name(json.get("user"), &id);
+               let typ = json.get("type").and_then(|v| v.unsigned()).unwrap_or(0);
+               let name = json
+                  .get("user")
+                  .map(|user| user_name(&user, &id))
+                  .unwrap_or_else(|| format!("user {id}"));
                STATE.with_borrow_mut(|state| {
                   state.people.insert(id.clone(), Person { typ, name });
                });
@@ -911,7 +887,7 @@ impl Plugin for RelationshipNotifier {
                let known = state.people.get(&id);
                let typ = json
                   .get("type")
-                  .and_then(Json::as_u64)
+                  .and_then(|v| v.unsigned())
                   .or_else(|| known.map(|person| person.typ))
                   .unwrap_or(0);
                let name = known
@@ -938,7 +914,7 @@ impl Plugin for RelationshipNotifier {
             }
             let typ = json
                .get("type")
-               .and_then(Json::as_u64)
+               .and_then(|v| v.unsigned())
                .or_else(|| known.as_ref().map(|person| person.typ))
                .unwrap_or(0);
             let name = known
@@ -960,8 +936,7 @@ impl Plugin for RelationshipNotifier {
                .get("properties")
                .and_then(|props| props.get("name"))
                .or_else(|| json.get("name"))
-               .and_then(Json::as_str)
-               .map(|text| text.to_owned())
+               .and_then(|text| text.text())
                .or_else(|| STATE.with_borrow(|state| state.servers.get(&id).cloned()))
                .unwrap_or_else(|| format!("server {id}"));
             STATE.with_borrow_mut(|state| {
@@ -973,7 +948,7 @@ impl Plugin for RelationshipNotifier {
             let Some(id) = string_id(&json, "id") else {
                return;
             };
-            if json.get("unavailable").and_then(Json::as_bool) == Some(true) {
+            if json.get("unavailable").and_then(|v| v.boolean()) == Some(true) {
                return;
             }
             let name = STATE
@@ -993,10 +968,15 @@ impl Plugin for RelationshipNotifier {
                return;
             };
             let user = json.get("user").and_then(|value| {
-               match value {
-                  Json::Object(_) => value.get("id").and_then(Json::as_str).and_then(plain),
-                  Json::String(text) => plain(text),
-                  Json::Number(number) => number.as_u64().map(|n| n.to_string()),
+               match value.kind() {
+                  sunbird::plugin::json::Kind::Object => {
+                     value
+                        .get("id")
+                        .and_then(|id| id.text())
+                        .and_then(|text| plain(&text))
+                  },
+                  sunbird::plugin::json::Kind::Text => value.text().and_then(|text| plain(&text)),
+                  sunbird::plugin::json::Kind::Number => value.unsigned().map(|n| n.to_string()),
                   _ => None,
                }
             });

@@ -60,8 +60,6 @@ dependencies = [
 name = "dearrow"
 version = "0.3.0"
 dependencies = [
- "serde",
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",
@@ -104,8 +102,6 @@ dependencies = [
 name = "fakenitro"
 version = "0.6.0"
 dependencies = [
- "serde",
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",
@@ -139,8 +135,6 @@ dependencies = [
 name = "global-badges"
 version = "0.6.0"
 dependencies = [
- "serde",
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",
@@ -230,7 +224,6 @@ dependencies = [
 name = "member-count"
 version = "1.0.0"
 dependencies = [
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",
@@ -255,8 +248,6 @@ dependencies = [
 name = "message-logger"
 version = "0.4.0"
 dependencies = [
- "serde",
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",
@@ -266,7 +257,6 @@ dependencies = [
 name = "no-blocked-messages"
 version = "1.1.0"
 dependencies = [
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",
@@ -294,7 +284,6 @@ dependencies = [
 name = "no-profile-themes"
 version = "0.3.0"
 dependencies = [
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",
@@ -313,7 +302,6 @@ dependencies = [
 name = "permissions-viewer"
 version = "1.0.0"
 dependencies = [
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",
@@ -323,7 +311,6 @@ dependencies = [
 name = "platform-indicators"
 version = "1.0.1"
 dependencies = [
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",
@@ -361,7 +348,6 @@ dependencies = [
 name = "read-all"
 version = "1.0.0"
 dependencies = [
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",
@@ -371,8 +357,6 @@ dependencies = [
 name = "relationship-notifier"
 version = "1.0.0"
 dependencies = [
- "serde",
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",
@@ -391,8 +375,6 @@ dependencies = [
 name = "reviewdb"
 version = "0.2.2"
 dependencies = [
- "serde",
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",
@@ -466,8 +448,6 @@ dependencies = [
 name = "show-timeout-duration"
 version = "0.2.0"
 dependencies = [
- "serde",
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",
@@ -574,8 +554,6 @@ dependencies = [
 name = "translate"
 version = "0.3.1"
 dependencies = [
- "serde",
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",
@@ -609,7 +587,6 @@ dependencies = [
 name = "view-raw"
 version = "1.2.2"
 dependencies = [
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",
@@ -653,8 +630,6 @@ dependencies = [
 name = "who-reacted"
 version = "1.0.0"
 dependencies = [
- "serde",
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",

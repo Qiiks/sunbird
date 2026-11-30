@@ -1,9 +1,9 @@
 use std::cell::RefCell;
 
-use serde_json::Value as Json;
 use exports::sunbird::plugin::ui_handler::Event;
 use sunbird::plugin::{
    entities::Message,
+   json::Value,
    log::{
       Level,
       write,
@@ -13,6 +13,7 @@ use sunbird::plugin::{
       Place,
    },
    ui::{
+      Action,
       Align,
       Button,
       ButtonStyle,
@@ -25,7 +26,6 @@ use sunbird::plugin::{
       Stack,
       Text,
       TextStyle,
-      Action,
       add_message_action,
       choose,
       open_page,
@@ -41,19 +41,19 @@ enum Hook {
 
 const PAGE_SIZE: usize = 50;
 
-#[derive(serde::Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct Emoji {
    name: Option<String>,
    id:   Option<String>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct CountDetails {
    normal: Option<i64>,
    burst:  Option<i64>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct Reaction {
    emoji:         Emoji,
    count:         i64,
@@ -74,7 +74,9 @@ fn encode_component(value: &str) -> String {
    let mut out = String::new();
    for byte in value.bytes() {
       match byte {
-         b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
+         b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+            out.push(byte as char)
+         },
          _ => out.push_str(&format!("%{byte:02X}")),
       }
    }
@@ -84,10 +86,17 @@ fn encode_component(value: &str) -> String {
 fn choices(reactions: &[Reaction]) -> Vec<ReactionOption> {
    let mut out = Vec::new();
    for reaction in reactions {
-      let Some(name) = reaction.emoji.name.as_deref().filter(|name| !name.is_empty()) else {
+      let Some(name) = reaction
+         .emoji
+         .name
+         .as_deref()
+         .filter(|name| !name.is_empty())
+      else {
          continue;
       };
-      if let Some(id) = reaction.emoji.id.as_deref() && !is_snowflake(id) {
+      if let Some(id) = reaction.emoji.id.as_deref()
+         && !is_snowflake(id)
+      {
          continue;
       }
       let label = match &reaction.emoji.id {
@@ -110,15 +119,15 @@ fn choices(reactions: &[Reaction]) -> Vec<ReactionOption> {
          .unwrap_or(0);
       if normal > 0 {
          out.push(ReactionOption {
-            key: key.clone(),
-            ty:  0,
+            key:   key.clone(),
+            ty:    0,
             label: format!("{label} · {normal}"),
          });
       }
       if super_count > 0 {
          out.push(ReactionOption {
             key,
-            ty:  1,
+            ty: 1,
             label: format!("{label} · {super_count} super"),
          });
       }
@@ -126,9 +135,15 @@ fn choices(reactions: &[Reaction]) -> Vec<ReactionOption> {
    out
 }
 
-fn display_name(user: &Json) -> String {
-   let username = user.get("username").and_then(|value| value.as_str()).unwrap_or_default();
-   let discriminator = user.get("discriminator").and_then(|value| value.as_str()).unwrap_or_default();
+fn display_name(user: &Value) -> String {
+   let username = user
+      .get("username")
+      .and_then(|value| value.text())
+      .unwrap_or_default();
+   let discriminator = user
+      .get("discriminator")
+      .and_then(|value| value.text())
+      .unwrap_or_default();
    let tag = if !discriminator.is_empty() && discriminator != "0" {
       format!("{username}#{discriminator}")
    } else {
@@ -136,7 +151,7 @@ fn display_name(user: &Json) -> String {
    };
    let name = user
       .get("global_name")
-      .and_then(|value| value.as_str())
+      .and_then(|value| value.text())
       .map(|value| value.replace(['\r', '\n'], " ").trim().to_owned())
       .filter(|value| !value.is_empty());
    match name {
@@ -145,14 +160,14 @@ fn display_name(user: &Json) -> String {
    }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct MessagePayload {
-   #[serde(default)]
+   #[json(default)]
    reactions: Vec<Reaction>,
 }
 
-fn message_reactions(json: &str) -> Option<Vec<Reaction>> {
-   serde_json::from_str::<MessagePayload>(json).ok().map(|payload| payload.reactions)
+fn message_reactions(json: sunbird::plugin::json::Value) -> Option<Vec<Reaction>> {
+   MessagePayload::from_json(json).map(|payload| payload.reactions)
 }
 
 fn stack(gap: Space, align: Align) -> Stack {
@@ -207,26 +222,47 @@ async fn fetch_users(path: &str, key: &str, ty: u8, after: Option<&str>) -> Resu
 
 async fn load_page() -> Result<(), String> {
    let Some((path, key, ty, after)) = PAGE.with_borrow(|page| {
-      page.as_ref().map(|page| (page.path.clone(), page.key.clone(), page.ty, page.after.clone()))
+      page.as_ref().map(|page| {
+         (
+            page.path.clone(),
+            page.key.clone(),
+            page.ty,
+            page.after.clone(),
+         )
+      })
    }) else {
       return Err("no page".to_owned());
    };
    let body = fetch_users(&path, &key, ty, after.as_deref()).await?;
-   let Ok(users) = serde_json::from_str::<Vec<Json>>(&body) else {
+   let Some(users) = Value::parse(&body)
+      .filter(|value| value.kind() == sunbird::plugin::json::Kind::Array)
+      .map(|value| value.items())
+   else {
       return Err("reactions JSON".to_owned());
    };
    PAGE.with_borrow_mut(|page| {
       let Some(page) = page.as_mut() else {
          return;
       };
-      let text = users.iter().map(display_name).collect::<Vec<_>>().join("\n");
-      let text = if text.is_empty() { "No users on this page".to_owned() } else { text };
+      let text = users
+         .iter()
+         .map(display_name)
+         .collect::<Vec<_>>()
+         .join("\n");
+      let text = if text.is_empty() {
+         "No users on this page".to_owned()
+      } else {
+         text
+      };
       let _ = page.body.update(&Component::Text(Text {
          value: text,
          style: TextStyle::Body,
          color: None,
       }));
-      let next = users.last().and_then(|user| user.get("id")).and_then(|id| id.as_str()).map(String::from);
+      let next = users
+         .last()
+         .and_then(|user| user.get("id"))
+         .and_then(|id| id.text());
       let has_more = users.len() == PAGE_SIZE
          && next
             .as_deref()
@@ -261,9 +297,16 @@ async fn load_page() -> Result<(), String> {
    Ok(())
 }
 
-async fn open_page_for(channel_id: &str, message_id: &str, option: &ReactionOption) -> Result<(), String> {
-   let root = Node::create(u32::from(Hook::Root), &Component::Column(stack(Space::Md, Align::Stretch)))
-      .map_err(|err| err.name().to_owned())?;
+async fn open_page_for(
+   channel_id: &str,
+   message_id: &str,
+   option: &ReactionOption,
+) -> Result<(), String> {
+   let root = Node::create(
+      u32::from(Hook::Root),
+      &Component::Column(stack(Space::Md, Align::Stretch)),
+   )
+   .map_err(|err| err.name().to_owned())?;
    let body = text_node("Loading...", TextStyle::Body, 1)?;
    root.insert(&body, None);
    let mounted = open_page(&option.label, &root).map_err(|err| err.name().to_owned())?;
@@ -295,19 +338,16 @@ struct WhoReacted;
 )]
 impl Plugin for WhoReacted {
    async fn init() -> Result<(), String> {
-      let action = add_message_action(
-         u32::from(Hook::Root),
-         &MessageAction {
-            row: Choice {
-               label:  "Who reacted?".to_owned(),
-               icon:   Some(Icon::Mana("EmojiSmilingFaceWithSmilingEyes".to_owned())),
-               danger: false,
-            },
-            priority:   0,
-            conditional: true,
-            children: vec![],
+      let action = add_message_action(u32::from(Hook::Root), &MessageAction {
+         row:         Choice {
+            label:  "Who reacted?".to_owned(),
+            icon:   Some(Icon::Mana("EmojiSmilingFaceWithSmilingEyes".to_owned())),
+            danger: false,
          },
-      )
+         priority:    0,
+         conditional: true,
+         children:    vec![],
+      })
       .map_err(|err| err.name().to_owned())?;
       ACTION.set(Some(action));
       Ok(())
@@ -329,7 +369,7 @@ impl Plugin for WhoReacted {
    }
 
    fn action_visible(_tag: Hook, message: &Message) -> bool {
-      match message_reactions(&message.raw_json()) {
+      match message_reactions(message.json()) {
          Some(reactions) => !choices(&reactions).is_empty(),
          None => true,
       }
@@ -347,11 +387,11 @@ impl Plugin for WhoReacted {
       }
       let path = format!("/channels/{channel_id}/messages/{message_id}");
 
-      let mut payload = message_reactions(&message.raw_json());
+      let mut payload = message_reactions(message.json());
       if payload.is_none() {
          match sunbird::plugin::discord::get(path).await {
             Ok(response) if (200..300).contains(&response.status) => {
-               payload = message_reactions(&response.body);
+               payload = MessagePayload::parse(&response.body).map(|payload| payload.reactions);
             },
             Ok(response) => {
                toast(&format!("Could not load message ({})", response.status));
@@ -375,12 +415,18 @@ impl Plugin for WhoReacted {
       let index = if options.len() == 1 {
          0
       } else {
-         let choice_labels = options.iter().map(|option| Choice {
-            label:  option.label.clone(),
-            icon:   None,
-            danger: false,
-         }).collect::<Vec<_>>();
-         let Some(picked) = choose(Some("Who reacted?".to_owned()), None, choice_labels).await else {
+         let choice_labels = options
+            .iter()
+            .map(|option| {
+               Choice {
+                  label:  option.label.clone(),
+                  icon:   None,
+                  danger: false,
+               }
+            })
+            .collect::<Vec<_>>();
+         let Some(picked) = choose(Some("Who reacted?".to_owned()), None, choice_labels).await
+         else {
             return;
          };
          picked as usize
@@ -389,7 +435,10 @@ impl Plugin for WhoReacted {
          return;
       };
       if let Err(err) = open_page_for(&channel_id, &message_id, &option).await {
-         write(Level::Warn, &format!("who-reacted: open page failed: {err}"));
+         write(
+            Level::Warn,
+            &format!("who-reacted: open page failed: {err}"),
+         );
       }
    }
 }

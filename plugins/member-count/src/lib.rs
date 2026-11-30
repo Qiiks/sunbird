@@ -6,7 +6,6 @@ use std::{
    },
 };
 
-use serde_json::Value as Json;
 use sunbird::plugin::{
    discord::get,
    discord_write::command,
@@ -15,6 +14,7 @@ use sunbird::plugin::{
       now,
       sleep,
    },
+   json::Value,
    log::{
       Level,
       write,
@@ -35,8 +35,8 @@ enum Hook {
    Tooltip,
 }
 
-const ONLINE: u32 = 0xff23a55a;
-const OFFLINE: u32 = 0xff80848e;
+const ONLINE: u32 = 0xFF23A55A;
+const OFFLINE: u32 = 0xFF80848E;
 const DOT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>"#;
 const RING: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 5a7 7 0 1 0 0 14a7 7 0 1 0 0-14zm0 2.6a4.4 4.4 0 1 1 0 8.8a4.4 4.4 0 1 1 0-8.8z"/></svg>"#;
 
@@ -101,8 +101,8 @@ thread_local! {
    });
 }
 
-fn number_of(record: &Json, key: &str) -> Option<u64> {
-   record.get(key).and_then(Json::as_u64)
+fn number_of(record: &Value, key: &str) -> Option<u64> {
+   record.get(key).and_then(|value| value.unsigned())
 }
 
 fn grouped(n: u64, separator: char) -> String {
@@ -166,8 +166,9 @@ async fn localize() {
    let language = command("get_locale".to_owned(), "{}".to_owned())
       .await
       .ok()
-      .and_then(|answer| serde_json::from_str::<Json>(&answer).ok())
-      .and_then(|answer| answer.get("locale")?.as_str().map(str::to_owned))
+      .and_then(|answer| Value::parse(&answer))
+      .and_then(|answer| answer.get("locale"))
+      .and_then(|value| value.text())
       .unwrap_or_default();
    let language = language.split('-').next().unwrap_or("");
    let separator = SEPARATORS
@@ -198,7 +199,7 @@ async fn count(guild: u64) -> Result<(), String> {
       format!("{{\"guild_id\":\"{guild}\"}}"),
    )
    .await?;
-   let local = serde_json::from_str::<Json>(&local).map_err(|err| err.to_string())?;
+   let local = Value::parse(&local).ok_or("guild member counts are not JSON")?;
    // The store knows who is online only in servers whose member list is open.
    let online = number_of(&local, "online");
    update(guild, |found| {
@@ -215,11 +216,13 @@ async fn count(guild: u64) -> Result<(), String> {
    if STATE.with_borrow(|state| state.latest != Some(guild)) {
       return Ok(());
    }
-   let res = get(format!("/guilds/{guild}/profile")).await.map_err(|err| err.name().to_owned())?;
+   let res = get(format!("/guilds/{guild}/profile"))
+      .await
+      .map_err(|err| err.name().to_owned())?;
    if res.status != 200 {
       return Err(format!("HTTP {}", res.status));
    }
-   let profile = serde_json::from_str::<Json>(&res.body).map_err(|err| err.to_string())?;
+   let profile = Value::parse(&res.body).ok_or("server profile is not JSON")?;
    update(guild, |found| {
       found.members = number_of(&profile, "member_count").or(found.members);
       found.online = number_of(&profile, "online_count").or(found.online);

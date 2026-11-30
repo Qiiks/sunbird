@@ -3,7 +3,6 @@ use std::{
    collections::HashMap,
 };
 
-use serde::Deserialize;
 use sunbird::plugin::{
    discord::{
       Endpoint,
@@ -53,13 +52,15 @@ struct Options {
    thumbnails: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct Branding {
+   #[json(default)]
    titles:     Vec<CrowdTitle>,
+   #[json(default)]
    thumbnails: Vec<CrowdThumbnail>,
 }
 
-#[derive(Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct CrowdTitle {
    title:    String,
    original: bool,
@@ -73,7 +74,7 @@ impl CrowdTitle {
    }
 }
 
-#[derive(Deserialize)]
+#[derive(sunbird_sdk::FromJson)]
 struct CrowdThumbnail {
    /// Seconds into the video, fractional.
    timestamp: Option<f64>,
@@ -225,7 +226,8 @@ async fn http_fetch(id: &VideoId) -> Result<Branding, String> {
          thumbnails: vec![],
       });
    }
-   serde_json::from_slice(&response.body).map_err(|err| err.to_string())
+   let text = String::from_utf8(response.body).map_err(|err| err.to_string())?;
+   Ok(Branding::parse(&text).ok_or_else(|| "unparseable branding".to_owned())?)
 }
 
 async fn apply(embeds: &[Embed]) -> bool {

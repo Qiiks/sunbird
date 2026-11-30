@@ -1,7 +1,6 @@
 use std::cell::RefCell;
 
 use exports::sunbird::plugin::rewrite_handler;
-use serde_json::Value as Json;
 use sunbird::plugin::{
    discord::{
       Endpoint,
@@ -18,10 +17,8 @@ use sunbird::plugin::{
       subscribe_raw,
    },
    host::current_user,
-   rewrite::{
-      intercept_raw,
-      set_raw_json,
-   },
+   json::Value,
+   rewrite::intercept_raw,
 };
 
 #[derive(sunbird_sdk::Settings)]
@@ -73,44 +70,14 @@ thread_local! {
    static INTERCEPTORS: RefCell<Vec<Interceptor>> = const { RefCell::new(Vec::new()) };
 }
 
-fn snowflake_str(value: &Json) -> Option<String> {
-   match value {
-      Json::String(text) => Some(text.clone()),
-      Json::Number(number) => Some(number.to_string()),
-      _ => None,
-   }
-}
-
-fn strip(value: &mut Json, parent: Option<String>) {
-   match value {
-      Json::Array(items) => {
-         for item in items {
-            strip(item, parent.clone());
-         }
-      },
-      Json::Object(map) => {
-         let owner = map
-            .get("user")
-            .and_then(|user| user.get("id"))
-            .and_then(snowflake_str)
-            .or_else(|| map.get("id").and_then(snowflake_str))
-            .or(parent);
-         let keep = Options::load().keep_own
-            && owner.is_some()
-            && SELF.with(|self_id| self_id.borrow().map(|id| id.to_string())) == owner;
-         let keys = map.keys().cloned().collect::<Vec<_>>();
-         for key in keys {
-            if !keep && THEMING.contains(&key.as_str()) {
-               map.remove(&key);
-            }
-         }
-         let children = map.values_mut().collect::<Vec<_>>();
-         for child in children {
-            strip(child, owner.clone());
-         }
-      },
-      _ => {},
-   }
+/// Strips theming everywhere in `json`, leaving the user's own when they keep
+/// it.
+fn strip(json: &Value) {
+   let keep = Options::load()
+      .keep_own
+      .then(|| SELF.with_borrow(|own| *own))
+      .flatten();
+   json.remove_deep(&THEMING.map(str::to_owned), keep);
 }
 
 struct NoProfileThemes;
@@ -154,12 +121,7 @@ impl Plugin for NoProfileThemes {
    }
 
    fn rewrite(_tag: Hook, payload: &Payload) -> rewrite_handler::Verdict {
-      let raw = payload.raw_json();
-      let Ok(mut json) = serde_json::from_str::<Json>(&raw) else {
-         return rewrite_handler::Verdict::Keep;
-      };
-      strip(&mut json, None);
-      let _ = set_raw_json(payload, &json.to_string());
+      strip(&payload.json());
       rewrite_handler::Verdict::Keep
    }
 
@@ -178,17 +140,7 @@ impl Plugin for NoProfileThemes {
       if !(200..300).contains(&status) {
          return None;
       }
-      let text = body.text()?;
-      if !THEMING.iter().any(|key| text.contains(key)) {
-         return None;
-      }
-      let Ok(mut parsed) = serde_json::from_str::<Json>(&text) else {
-         return None;
-      };
-      strip(&mut parsed, None);
-      Some(Response {
-         status,
-         body: parsed.to_string(),
-      })
+      strip(&body.json()?);
+      None
    }
 }
