@@ -68,6 +68,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop-themes"
+version = "0.2.0"
+dependencies = [
+ "sunbird-sdk",
+ "talc",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "disable-call-idle"
 version = "0.2.0"
 dependencies = [
@@ -96,6 +105,15 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+[[package]]
+name = "font-changer"
+version = "0.2.0"
+dependencies = [
+ "sunbird-sdk",
+ "talc",
+ "wit-bindgen",
+]
 
 [[package]]
 name = "global-badges"
