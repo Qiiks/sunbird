@@ -243,7 +243,8 @@ impl Entity {
    }
 
    /// The messages a REST body holds: the body itself, each in a list, each
-   /// in search results' nested lists, or each in pins' `items`.
+   /// in search results' nested lists (each tab's, for `search/tabs`), or each
+   /// in pins' `items`.
    #[must_use]
    pub fn messages(&self) -> Vec<Self> {
       let shape = self.read(|json| {
@@ -265,6 +266,24 @@ impl Entity {
                }))
             },
             Json::Object(object) if object.get("items").is_some_and(Json::is_array) => Shape::Pins,
+            Json::Object(object) if object.get("tabs").is_some_and(Json::is_object) => {
+               Shape::Tabs(
+                  object["tabs"]
+                     .as_object()
+                     .into_iter()
+                     .flatten()
+                     .map(|(name, tab)| {
+                        let inner = tab
+                           .get("messages")
+                           .and_then(Json::as_array)
+                           .map_or_else(Vec::new, |list| {
+                              list.iter().map(|item| item.as_array().map(Vec::len)).collect()
+                           });
+                        (name.clone(), inner)
+                     })
+                     .collect(),
+               )
+            },
             Json::Object(_) => Shape::One,
             _ => Shape::None,
          })
@@ -298,6 +317,21 @@ impl Entity {
          Some(Shape::List(inner)) => nested(&[], inner),
          Some(Shape::Search(inner)) => nested(&[Step::Key(Cow::Borrowed("messages"))], inner),
          Some(Shape::Pins) => self.each("items", &[Step::Key(Cow::Borrowed("message"))]),
+         Some(Shape::Tabs(tabs)) => {
+            tabs
+               .into_iter()
+               .flat_map(|(name, inner)| {
+                  nested(
+                     &[
+                        Step::Key(Cow::Borrowed("tabs")),
+                        Step::Key(Cow::Owned(name)),
+                        Step::Key(Cow::Borrowed("messages")),
+                     ],
+                     inner,
+                  )
+               })
+               .collect()
+         },
          Some(Shape::One) => vec![self.at(self.path.clone())],
          Some(Shape::None) | None => Vec::new(),
       }
@@ -312,6 +346,8 @@ enum Shape {
    List(Vec<Option<usize>>),
    Search(Vec<Option<usize>>),
    Pins,
+   /// `search/tabs`: each tab's name and its `messages` like [`Shape::Search`].
+   Tabs(Vec<(String, Vec<Option<usize>>)>),
    One,
    None,
 }

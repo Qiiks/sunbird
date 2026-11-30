@@ -79,8 +79,7 @@ enum Hook {
    ChannelMessagesGet,
    ChannelMessagesPost,
    ChannelPinsGet,
-   ChannelMessagesSearchGet,
-   GuildMessagesSearchGet,
+   Search,
    MessagePatch,
 }
 
@@ -386,12 +385,8 @@ impl Plugin for BlurNsfw {
             method:   Some(Method::Get),
             endpoint: Endpoint::Pins,
          }),
-         intercept_responses(Hook::ChannelMessagesSearchGet.into(), &Route {
-            method:   Some(Method::Get),
-            endpoint: Endpoint::Search,
-         }),
-         intercept_responses(Hook::GuildMessagesSearchGet.into(), &Route {
-            method:   Some(Method::Get),
+         intercept_responses(Hook::Search.into(), &Route {
+            method:   None,
             endpoint: Endpoint::Search,
          }),
          intercept_responses(Hook::MessagePatch.into(), &Route {

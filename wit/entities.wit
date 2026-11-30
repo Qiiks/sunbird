@@ -107,8 +107,8 @@ interface entities {
 
    /// A request or response body.
    resource body {
-      /// The message the body is, or each message in a list, in search results' nested lists, or
-      /// in pins' `items`.
+      /// The message the body is, or each message in a list, in search results' nested lists
+      /// (each tab's, for `search/tabs`), or in pins' `items`.
       messages: func() -> list<message>;
       /// The files of an upload request, `POST /channels/{id}/attachments`.
       uploads: func() -> list<attachment>;

@@ -1217,7 +1217,10 @@ impl Plugin for Fakenitro {
          intercept_responses(message, &route(Method::Post, Endpoint::Messages)),
          intercept_responses(message, &route(Method::Patch, Endpoint::Message)),
          intercept_responses(message, &route(Method::Get, Endpoint::Pins)),
-         intercept_responses(message, &route(Method::Get, Endpoint::Search)),
+         intercept_responses(message, &Route {
+            method:   None,
+            endpoint: Endpoint::Search,
+         }),
       ];
 
       LIVE.set(Some(Live {

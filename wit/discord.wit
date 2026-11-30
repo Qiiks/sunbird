@@ -19,7 +19,8 @@ interface discord {
       messages,
       /// `/channels/{channel}/messages/{message}`
       message,
-      /// `/channels/{channel}/messages/search` and `/guilds/{guild}/messages/search`
+      /// `/channels/{channel}/messages/search` and `/guilds/{guild}/messages/search`, read with `GET`,
+      /// and the `POST` `search/tabs` under those and `/users/@me/messages`, which newer builds use
       search,
       /// `/channels/{channel}/pins` and `/channels/{channel}/messages/pins`
       pins,

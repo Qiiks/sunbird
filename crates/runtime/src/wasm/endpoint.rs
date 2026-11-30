@@ -26,7 +26,8 @@ impl Parts {
       let segments = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
       let (endpoint, mut parts) = match segments.as_slice() {
          ["channels", channel, "messages"] => (Endpoint::Messages, Self::channel(id(channel))),
-         ["channels", channel, "messages", "search"] => {
+         ["channels", channel, "messages", "search"]
+         | ["channels", channel, "messages", "search", "tabs"] => {
             (Endpoint::Search, Self::channel(id(channel)))
          },
          ["channels", channel, "pins"] | ["channels", channel, "messages", "pins"] => {
@@ -42,12 +43,14 @@ impl Parts {
             (Endpoint::Attachments, Self::channel(id(channel)))
          },
          ["channels", channel, "typing"] => (Endpoint::Typing, Self::channel(id(channel))),
-         ["guilds", guild, "messages", "search"] => {
+         ["guilds", guild, "messages", "search"]
+         | ["guilds", guild, "messages", "search", "tabs"] => {
             (Endpoint::Search, Self {
                guild: id(guild),
                ..Self::default()
             })
          },
+         ["users", "@me", "messages", "search", "tabs"] => (Endpoint::Search, Self::default()),
          ["users", user, "profile"] => (Endpoint::Profile, Self::user(user, me)),
          ["users", user, "badges"] => (Endpoint::Badges, Self::user(user, me)),
          ["users", "@me", "relationships"] => (Endpoint::Relationships, Self::user("@me", me)),
@@ -121,7 +124,7 @@ pub fn filter(method: Option<&str>, endpoint: &Endpoint) -> RequestFilter {
       Endpoint::Path(pattern) => (pattern.prefix.as_str(), pattern.suffix.as_deref()),
       Endpoint::Messages => ("/channels/", Some("/messages")),
       Endpoint::Message | Endpoint::Pins => ("/channels/", None),
-      Endpoint::Search => ("/", Some("/messages/search")),
+      Endpoint::Search => ("/", None),
       Endpoint::Attachments => ("/channels/", Some("/attachments")),
       Endpoint::Typing => ("/channels/", Some("/typing")),
       Endpoint::Profile => ("/users/", Some("/profile")),
@@ -132,6 +135,6 @@ pub fn filter(method: Option<&str>, endpoint: &Endpoint) -> RequestFilter {
       method:        method.map(str::to_owned),
       path_prefix:   Some(prefix.to_owned()),
       path_suffix:   suffix.map(str::to_owned),
-      path_includes: None,
+      path_includes: matches!(endpoint, Endpoint::Search).then(|| "/messages/search".to_owned()),
    }
 }
