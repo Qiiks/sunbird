@@ -270,12 +270,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "regex-lite"
-version = "0.1.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
-
-[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -420,10 +414,8 @@ dependencies = [
 
 [[package]]
 name = "text-replace"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
- "regex-lite",
- "serde_json",
  "sunbird-sdk",
  "talc",
  "wit-bindgen",

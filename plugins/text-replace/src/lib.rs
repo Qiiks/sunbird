@@ -3,23 +3,19 @@ use std::{
    str::FromStr,
 };
 
-use exports::sunbird::plugin::messages_handler;
-use regex_lite::Regex;
+use exports::sunbird::plugin::messages_handler::Verdict;
 use sunbird::plugin::{
-   log::{
-      Level,
-      write,
-   },
    messages::{
       SendHook,
       hook_send,
    },
-   storage,
+   regex::{
+      Pattern,
+      PatternFlags,
+   },
    types::Place,
    ui::toast,
 };
-
-const KEY: &str = "rules";
 
 #[derive(sunbird_sdk::Settings)]
 struct Options {
@@ -33,35 +29,11 @@ struct Options {
    rules: String,
 }
 
-fn escape_literal(text: &str) -> String {
-   let mut out = String::with_capacity(text.len());
-   for ch in text.chars() {
-      if matches!(
-         ch,
-         '.' | '*' | '+' | '?' | '^' | '$' | '{' | '}' | '(' | ')' | '|' | '[' | ']' | '\\'
-      ) {
-         out.push('\\');
-      }
-      out.push(ch);
-   }
-   out
-}
-
-fn regex_form(find: &str) -> Option<(&str, &str)> {
-   let rest = find.strip_prefix('/')?;
-   let at = rest.rfind('/')?;
-   let flags = &rest[at + 1..];
-   if !flags.chars().all(|flag| flag.is_ascii_lowercase()) {
-      return None;
-   }
-   Some((&rest[..at], flags))
-}
-
-#[derive(Clone)]
+/// One `find=>replace` line. A literal find becomes an escaped global regex, so
+/// `$&` works in both forms.
 struct Rule {
+   pattern: Pattern,
    replace: String,
-   regex:   Regex,
-   global:  bool,
 }
 
 impl FromStr for Rule {
@@ -70,127 +42,79 @@ impl FromStr for Rule {
    fn from_str(line: &str) -> Result<Self, Self::Err> {
       let at = line.rfind("=>").ok_or("missing '=>'")?;
       let find = line[..at].trim();
-      let replace = &line[at + 2..];
-      let (source, flags) = match regex_form(find) {
-         Some((source, flags)) => (source.to_owned(), flags.to_owned()),
-         None => (escape_literal(find), "g".to_owned()),
+      let pattern = match find
+         .strip_prefix('/')
+         .and_then(|rest| rest.rsplit_once('/'))
+         .filter(|(source, letters)| {
+            !source.is_empty() && letters.chars().all(|letter| letter.is_ascii_lowercase())
+         }) {
+         Some((source, letters)) => Pattern::parse(source, flags(letters)?)?,
+         None => Pattern::parse(&escape(find), PatternFlags::GLOBAL)?,
       };
-      let mut inline = String::new();
-      let mut global = false;
-      for flag in flags.chars() {
-         match flag {
-            'g' => global = true,
-            'i' => inline.push_str("(?i)"),
-            'm' => inline.push_str("(?m)"),
-            's' => inline.push_str("(?s)"),
-            _ => return Err(format!("invalid flag '{flag}'")),
-         }
-      }
-      let pattern = format!("{inline}{source}");
-      let regex = Regex::new(&pattern).map_err(|error| error.to_string())?;
       Ok(Self {
-         replace: replace.to_owned(),
-         regex,
-         global,
+         pattern,
+         replace: line[at + 2..].to_owned(),
       })
    }
 }
 
-impl Rule {
-   fn apply(&self, text: &str) -> String {
-      let mut out = String::with_capacity(text.len());
-      let mut pos = 0;
-      for captures in self.regex.captures_iter(text) {
-         let Some(whole) = captures.get(0) else {
-            continue;
+fn flags(letters: &str) -> Result<PatternFlags, String> {
+   letters
+      .chars()
+      .try_fold(PatternFlags::empty(), |flags, letter| {
+         let flag = match letter {
+            'g' => PatternFlags::GLOBAL,
+            'i' => PatternFlags::IGNORE_CASE,
+            'm' => PatternFlags::MULTILINE,
+            's' => PatternFlags::DOT_ALL,
+            'u' => PatternFlags::UNICODE,
+            _ => return Err(format!("unsupported flag '{letter}'")),
          };
-         let (start, end) = (whole.start(), whole.end());
-         let groups: Vec<Option<(usize, usize)>> = (1..=captures.len())
-            .map(|index| {
-               captures
-                  .get(index)
-                  .map(|group| (group.start(), group.end()))
-            })
-            .collect();
-         out.push_str(&text[pos..start]);
-         out.push_str(&self.apply_template(text, start, end, &groups));
-         pos = end;
-         if !self.global {
-            out.push_str(&text[pos..]);
-            return out;
-         }
+         Ok(flags | flag)
+      })
+}
+
+fn escape(text: &str) -> String {
+   let mut out = String::with_capacity(text.len());
+   for letter in text.chars() {
+      if "\\^$.*+?()[]{}|".contains(letter) {
+         out.push('\\');
       }
-      out.push_str(&text[pos..]);
-      out
+      out.push(letter);
+   }
+   out
+}
+
+/// Every line with a `=>`, compiled. Broken rules stay out, and their count is
+/// returned.
+struct Rules(Vec<Rule>);
+
+impl Rules {
+   fn parse(text: &str) -> (Self, usize) {
+      let mut broken = 0;
+      let rules = text
+         .lines()
+         .filter(|line| line.contains("=>"))
+         .filter_map(|line| line.parse().inspect_err(|_| broken += 1).ok())
+         .collect();
+      (Self(rules), broken)
    }
 
-   fn apply_template(
-      &self,
-      text: &str,
-      start: usize,
-      end: usize,
-      groups: &[Option<(usize, usize)>],
-   ) -> String {
-      let mut out = String::with_capacity(self.replace.len());
-      let mut rest = self.replace.as_str();
-      while let Some(at) = rest.find('$') {
-         out.push_str(&rest[..at]);
-         rest = &rest[at + 1..];
-         if let Some(rest2) = rest.strip_prefix('&') {
-            out.push_str(&text[start..end]);
-            rest = rest2;
-         } else if let Some(rest2) = rest.strip_prefix('`') {
-            out.push_str(&text[..start]);
-            rest = rest2;
-         } else if let Some(rest2) = rest.strip_prefix('\'') {
-            out.push_str(&text[end..]);
-            rest = rest2;
-         } else if let Some(rest2) = rest.strip_prefix('$') {
-            out.push('$');
-            rest = rest2;
-         } else {
-            let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
-            if digits.is_empty() {
-               out.push('$');
-               out.push_str(rest);
-               return out;
-            }
-            let index: usize = digits.parse().unwrap_or(usize::MAX);
-            let Some(Some((gstart, gend))) = groups.get(index.saturating_sub(1)) else {
-               out.push_str(&digits);
-               rest = &rest[digits.len()..];
-               continue;
-            };
-            out.push_str(&text[*gstart..*gend]);
-            rest = &rest[digits.len()..];
-         }
-      }
-      out.push_str(rest);
-      out
+   fn apply(&self, text: &str) -> Option<String> {
+      let out = self.0.iter().fold(text.to_owned(), |out, rule| {
+         rule.pattern.replace(&out, &rule.replace)
+      });
+      (out != text).then_some(out)
    }
 }
 
-fn parse(text: &str) -> Vec<Result<Rule, String>> {
-   let mut rules = Vec::new();
-   for line in text.split('\n') {
-      if line.trim().is_empty() {
-         continue;
-      }
-      if line.rfind("=>").is_none() {
-         continue;
-      }
-      rules.push(line.parse());
-   }
-   rules
-}
-
-struct Hooks {
+struct State {
+   rules: Rules,
    _send: SendHook,
 }
 
 thread_local! {
-   static HOOKS: RefCell<Option<Hooks>> = const { RefCell::new(None) };
-   static RULES: RefCell<Vec<Result<Rule, String>>> = const { RefCell::new(Vec::new()) };
+   static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
 struct TextReplace;
@@ -199,43 +123,32 @@ struct TextReplace;
    settings: Options,
    grants: [messages],
    description: "Rewrites your outgoing messages by find and replace rules",
-   version: "0.2.0",
+   version: "0.3.0",
    author: "amaanq",
 )]
 impl Plugin for TextReplace {
    async fn init() -> Result<(), String> {
-      let rules = Options::load().rules;
-      RULES.set(parse(&rules));
-      HOOKS.set(Some(Hooks {
+      let (rules, _) = Rules::parse(&Options::load().rules);
+      STATE.set(Some(State {
+         rules,
          _send: hook_send(0),
       }));
       Ok(())
    }
 
-   fn send(_tag: u32, text: String, _place: Place) -> messages_handler::Verdict {
-      let rules = RULES.with(|rules| rules.borrow().clone());
-      if rules.is_empty() {
-         return messages_handler::Verdict::Keep;
-      }
-      let mut out = text.clone();
-      for rule in rules.iter().flatten() {
-         out = rule.apply(&out);
-      }
-      if out == text {
-         messages_handler::Verdict::Keep
-      } else {
-         messages_handler::Verdict::Replace(out)
-      }
+   fn send(_tag: u32, text: String, _place: Place) -> Verdict {
+      STATE
+         .with_borrow(|state| state.as_ref()?.rules.apply(&text))
+         .map_or(Verdict::Keep, Verdict::Replace)
    }
 
    async fn setting_changed(_key: OptionsKey, options: Options) {
-      let text = options.rules;
-      if let Err(err) = storage::set(KEY, &serde_json::to_string(&text).unwrap_or_default()) {
-         write(Level::Warn, &format!("saving {KEY}: {}", err.name()));
-      }
-      let rules = parse(&text);
-      let broken = rules.iter().filter(|rule| rule.is_err()).count();
-      RULES.set(rules);
+      let (rules, broken) = Rules::parse(&options.rules);
+      STATE.with_borrow_mut(|state| {
+         if let Some(state) = state {
+            state.rules = rules;
+         }
+      });
       if broken > 0 {
          toast(&format!("{broken} rule(s) have an invalid regex"));
       }

@@ -1,6 +1,6 @@
 [package]
 name              = "text-replace"
-version           = "0.2.0"
+version           = "0.3.0"
 edition.workspace = true
 publish.workspace = true
 
@@ -11,5 +11,3 @@ crate-type = [ "cdylib" ]
 sunbird-sdk = { workspace = true }
 talc        = { workspace = true }
 wit-bindgen = { workspace = true }
-regex-lite = { workspace = true }
-serde_json = { workspace = true }
