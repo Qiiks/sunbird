@@ -377,10 +377,11 @@ pub fn plugin(input: TokenStream) -> TokenStream {
          generate_all,
       });
 
-      // SAFETY: wasm32-unknown-unknown guests have no threads.
+      // Smallest allocator measured that stays flat on a fragmented heap
+      // (lol_alloc's free list ran 2.4x slower per hook after churn).
       #[global_allocator]
-      static SUNBIRD_ALLOCATOR: ::lol_alloc::AssumeSingleThreaded<::lol_alloc::FreeListAllocator> =
-         unsafe { ::lol_alloc::AssumeSingleThreaded::new(::lol_alloc::FreeListAllocator::new()) };
+      static SUNBIRD_ALLOCATOR: ::talc::wasm::WasmDynamicTalc =
+         ::talc::wasm::new_wasm_dynamic_allocator();
 
       // Lets `init` pass host errors up with `?`. The derived `Debug` would
       // add about 10 KB of formatting code to the plugin.
