@@ -75,7 +75,8 @@ impl CrowdTitle {
 
 #[derive(Deserialize)]
 struct CrowdThumbnail {
-   timestamp: Option<i64>,
+   /// Seconds into the video, fractional.
+   timestamp: Option<f64>,
    original:  bool,
    votes:     i64,
    locked:    bool,
