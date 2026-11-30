@@ -140,11 +140,14 @@ struct RequestHook {
    plugin:      String,
    filter:      RequestFilter,
    permissions: Arc<Permissions>,
+   /// `DiscordWrite` for request hooks, which can change what goes out, and
+   /// `DiscordRead` for response hooks.
+   needs:       Permission,
 }
 
 impl RequestHook {
    fn matches(&self, method: &str, path: &str) -> bool {
-      self.filter.matches(method, path) && self.permissions.allows(Permission::Discord)
+      self.filter.matches(method, path) && self.permissions.allows(self.needs)
    }
 }
 
@@ -439,6 +442,7 @@ pub fn add_request_hook(
       plugin,
       filter,
       permissions,
+      needs: Permission::DiscordWrite,
    });
    REQUEST_HOOK_COUNT.store(hooks.len(), Ordering::Relaxed);
 }
@@ -469,6 +473,7 @@ pub fn add_response_hook(
       plugin,
       filter,
       permissions,
+      needs: Permission::DiscordRead,
    });
    RESPONSE_HOOK_COUNT.store(hooks.len(), Ordering::Relaxed);
 }
