@@ -7,6 +7,7 @@
 mod accessories;
 mod avatar_viewer;
 mod backdrop;
+mod backdrop_image;
 mod badges;
 mod builtins;
 mod cache;

@@ -30,7 +30,7 @@ static SHOWN: Mutex<BTreeSet<Reason>> = Mutex::new(BTreeSet::new());
 /// Whether a native library draws behind the window, so translucent
 /// surfaces have something opaque under them.
 pub fn drawn() -> bool {
-   native::backdrop() == Backdrop::Drawn
+   native::backdrop() == Backdrop::Drawn || crate::backdrop_image::active()
 }
 
 /// After a native library said whether it draws, or the user answered its

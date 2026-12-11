@@ -208,6 +208,7 @@ struct CachedSpec {
 
 impl CachedSpec {
    fn from_spec(spec: &ThemeSpec) -> Option<Self> {
+      crate::backdrop_image::set_theme_image(spec.background_image.clone());
       let dark = spec.resolve(ThemeMode::Dark);
       let light = spec.resolve(ThemeMode::Light);
       (dark.is_active() || light.is_active()).then_some(Self {
