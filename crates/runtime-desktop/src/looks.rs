@@ -47,10 +47,29 @@ pub fn apply_file(owner: Owner, file: &str) -> Result<(), String> {
       return Err("themes are not supported on this build".to_owned());
    }
    mana_theme::apply_file(&themes_dir(), file)?;
+   let font_owner = owner.clone();
    *THEME.lock().unwrap_or_else(PoisonError::into_inner) = Some(Theme {
       owner,
       file: Some(file.to_owned()),
    });
+   // The theme's font follows only when this machine has it installed.
+   let installed = mana_theme::active_font().filter(|font| {
+      gpui_font::families()
+         .iter()
+         .any(|family| family.eq_ignore_ascii_case(font))
+   });
+   if let Some(font) = installed {
+      set_fonts(font_owner, &font, "");
+   } else {
+      let fonts_are_ours = FONTS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .as_ref()
+         == Some(&font_owner);
+      if fonts_are_ours {
+         clear_fonts();
+      }
+   }
    Ok(())
 }
 
@@ -103,7 +122,11 @@ pub fn release(owner: &Owner) {
    if theme {
       clear_theme();
    }
-   let fonts = FONTS.lock().unwrap_or_else(PoisonError::into_inner).as_ref() == Some(owner);
+   let fonts = FONTS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_ref()
+      == Some(owner);
    if fonts {
       clear_fonts();
    }

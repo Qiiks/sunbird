@@ -45,6 +45,7 @@ use phoenix_themes::{
    ResolvedPalette,
    ThemeConfig,
    ThemeMode,
+   ThemeDiagnostics,
    ThemeSpec,
    load_active_spec,
    load_config,
@@ -197,7 +198,9 @@ struct CachedSpec {
    shader: bool,
    /// Whether its colors read its `@param`s, so picking one resolves them
    /// again.
-   params: bool,
+   params:      bool,
+   /// What parsing kept and dropped, for `/themes/tokens`.
+   diagnostics: ThemeDiagnostics,
 }
 
 impl CachedSpec {
@@ -209,6 +212,7 @@ impl CachedSpec {
          light,
          shader: spec.has_shader,
          params: spec.reads_params(),
+         diagnostics: spec.diagnostics.clone(),
       })
    }
 
@@ -306,10 +310,11 @@ fn persist() -> Result<(), String> {
 /// Typed JSON payload returned by `/themes/tokens`.
 #[derive(Serialize)]
 pub struct DebugTokens {
-   pub supported: bool,
-   pub mode:      &'static str,
-   pub active:    Option<String>,
-   pub tokens:    BTreeMap<String, String>,
+   pub supported:   bool,
+   pub mode:        &'static str,
+   pub active:      Option<String>,
+   pub tokens:      BTreeMap<String, String>,
+   pub diagnostics: Option<ThemeDiagnostics>,
 }
 
 /// Bounds- and alignment-checks every pointer returned by Discord's `get_mut`
@@ -1213,6 +1218,18 @@ pub fn active_file() -> Option<String> {
       .clone()
 }
 
+/// First font family the active theme sets, if any.
+#[must_use]
+pub fn active_font() -> Option<String> {
+   let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+   state
+      .active_spec
+      .as_ref()?
+      .for_mode(state.active_mode)
+      .font_primary
+      .clone()
+}
+
 /// Reads a single live semantic token color by its Mana name (e.g.
 /// `"background-base-low"`).
 #[must_use]
@@ -1249,7 +1266,7 @@ pub fn debug_tokens(requested: Option<&[String]>) -> DebugTokens {
       "chat-input-container-background",
    ];
 
-   let (mode, active) = {
+   let (mode, active, diagnostics) = {
       let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       (
          match state.active_mode {
@@ -1257,6 +1274,10 @@ pub fn debug_tokens(requested: Option<&[String]>) -> DebugTokens {
             ThemeMode::Light => "light",
          },
          state.config.active.clone(),
+         state
+            .active_spec
+            .as_ref()
+            .map(|spec| spec.diagnostics.clone()),
       )
    };
 
@@ -1280,6 +1301,7 @@ pub fn debug_tokens(requested: Option<&[String]>) -> DebugTokens {
       mode,
       active,
       tokens,
+      diagnostics,
    }
 }
 

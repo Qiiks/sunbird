@@ -50,6 +50,8 @@ pub struct ThemeFile {
    pub author:      Option<String>,
    /// Whether it gives settings with `@param` tags.
    pub settings:    bool,
+   /// What parsing kept and dropped.
+   pub diagnostics: phoenix_themes::ThemeDiagnostics,
 }
 
 /// `*.theme.css` and `*.theme.json` files in `dir`, named by their metadata.
@@ -64,6 +66,7 @@ pub fn list(dir: &Path) -> Vec<ThemeFile> {
             description: entry.meta.description,
             author:      entry.meta.author,
             settings:    !entry.meta.params.is_empty(),
+            diagnostics: entry.diagnostics,
          }
       })
       .collect()
