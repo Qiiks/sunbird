@@ -77,6 +77,7 @@ impl From<ThemeManifest> for ThemeSpec {
       let dark = normalize_map(manifest.dark_tokens);
       let light = normalize_map(manifest.light_tokens);
       let font_primary = crate::spec::font_family_of(&[&root, &dark, &light]);
+      let background_image = crate::spec::image_url_of(&[&root, &dark, &light]);
       Self {
          meta: ThemeMeta {
             name:        manifest.name,
@@ -95,6 +96,7 @@ impl From<ThemeManifest> for ThemeSpec {
          picked: params::Picked::new(),
          diagnostics: crate::spec::ThemeDiagnostics::default(),
          font_primary,
+         background_image,
       }
    }
 }

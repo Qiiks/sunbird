@@ -96,31 +96,35 @@ fn diagnostics_of(
 /// current dark/light mode.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThemeSpec {
-   pub meta:         ThemeMeta,
-   pub root:         BTreeMap<String, String>,
-   pub dark:         BTreeMap<String, String>,
-   pub light:        BTreeMap<String, String>,
-   pub radius_scale: Option<f32>,
+   pub meta:             ThemeMeta,
+   pub root:             BTreeMap<String, String>,
+   pub dark:             BTreeMap<String, String>,
+   pub light:            BTreeMap<String, String>,
+   pub radius_scale:     Option<f32>,
    /// Whether it declares a `@shader background`, which shader-background
    /// draws behind its surfaces.
-   pub has_shader:   bool,
+   pub has_shader:       bool,
    /// What was picked for its `@param`s, which [`ThemeSpec::resolve`] gives
    /// its CSS as `--param-<name>`.
-   pub picked:       Picked,
+   pub picked:           Picked,
    /// What parsing kept and dropped, for display and tests.
-   pub diagnostics:  ThemeDiagnostics,
+   pub diagnostics:      ThemeDiagnostics,
    /// First family of its font variables, when it sets one.
-   pub font_primary: Option<String>,
+   pub font_primary:     Option<String>,
+   /// Its background image URL, when it sets one.
+   pub background_image: Option<String>,
 }
 
 /// Fully resolved token table and controls for a concrete [`ThemeMode`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedPalette {
-   pub mode:         ThemeMode,
-   pub tokens:       BTreeMap<String, Color>,
-   pub radius_scale: Option<f32>,
+   pub mode:             ThemeMode,
+   pub tokens:           BTreeMap<String, Color>,
+   pub radius_scale:     Option<f32>,
    /// First family of the theme's font variables, when it sets one.
-   pub font_primary: Option<String>,
+   pub font_primary:     Option<String>,
+   /// Its background image URL, when it sets one.
+   pub background_image: Option<String>,
 }
 
 impl ResolvedPalette {
@@ -161,6 +165,7 @@ impl ResolvedPalette {
          tokens,
          radius_scale: self.radius_scale,
          font_primary: self.font_primary.clone(),
+         background_image: self.background_image.clone(),
       }
    }
 }
@@ -210,6 +215,34 @@ pub(crate) fn font_family_of(scopes: &[&BTreeMap<String, String>]) -> Option<Str
    None
 }
 
+/// First literal `url(...)` any scope sets for a background image variable.
+pub(crate) fn image_url_of(scopes: &[&BTreeMap<String, String>]) -> Option<String> {
+   const IMAGE_VARS: [&str; 3] = ["--background-image", "--home-image", "--app-bg"];
+   for scope in scopes {
+      for name in IMAGE_VARS {
+         let Some(raw) = scope.get(name) else {
+            continue;
+         };
+         if let Some(url) = extract_url(raw) {
+            return Some(url);
+         }
+      }
+   }
+   None
+}
+
+fn extract_url(raw: &str) -> Option<String> {
+   let lower = raw.to_ascii_lowercase();
+   let start = lower.find("url(")? + 4;
+   let rest = raw[start..].trim_start();
+   let end = rest.find(')')?;
+   let url = rest[..end]
+      .trim()
+      .trim_matches(|c| c == '"' || c == '\'')
+      .trim();
+   (!url.is_empty()).then(|| url.to_owned())
+}
+
 impl ThemeSpec {
    /// Parses a `.theme.css` stylesheet.
    #[must_use]
@@ -222,6 +255,7 @@ impl ThemeSpec {
          parsed.dropped_vars,
       );
       let font_primary = font_family_of(&[&parsed.root, &parsed.dark, &parsed.light]);
+      let background_image = image_url_of(&[&parsed.root, &parsed.dark, &parsed.light]);
       Self {
          meta: parsed.meta,
          root: parsed.root,
@@ -232,6 +266,7 @@ impl ThemeSpec {
          picked: Picked::new(),
          diagnostics,
          font_primary,
+         background_image,
       }
    }
 
@@ -295,6 +330,9 @@ impl ThemeSpec {
       if overlay.font_primary.is_some() {
          out.font_primary.clone_from(&overlay.font_primary);
       }
+      if overlay.background_image.is_some() {
+         out.background_image.clone_from(&overlay.background_image);
+      }
       out.has_shader |= overlay.has_shader;
       out
    }
@@ -322,6 +360,7 @@ impl ThemeSpec {
          tokens,
          radius_scale,
          font_primary: font_family_of(&[&resolved_vars]),
+         background_image: image_url_of(&[&resolved_vars]),
       }
    }
 

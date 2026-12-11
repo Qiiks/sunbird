@@ -412,6 +412,29 @@ mod tests {
    }
 
    #[test]
+   fn carries_background_image_url() {
+      let spec =
+         ThemeSpec::parse_css(":root { --background-image: url('https://example.com/bg.png'); }");
+      assert_eq!(
+         spec.background_image.as_deref(),
+         Some("https://example.com/bg.png")
+      );
+      assert_eq!(
+         spec.resolve(ThemeMode::Dark).background_image.as_deref(),
+         Some("https://example.com/bg.png")
+      );
+      let chained = ThemeSpec::parse_css(
+         ":root { --bg: url(https://example.com/a.png); --background-image: var(--bg); }",
+      );
+      assert_eq!(
+         chained.resolve(ThemeMode::Dark).background_image.as_deref(),
+         Some("https://example.com/a.png")
+      );
+      let none = ThemeSpec::parse_css(":root { --accent: #fff; }");
+      assert_eq!(none.resolve(ThemeMode::Dark).background_image, None);
+   }
+
+   #[test]
    fn resolves_scoped_vars_cycles_and_direct_precedence() {
       let css = r"
          /**
