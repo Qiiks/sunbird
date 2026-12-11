@@ -201,6 +201,9 @@ struct CachedSpec {
    params:      bool,
    /// What parsing kept and dropped, for `/themes/tokens`.
    diagnostics: ThemeDiagnostics,
+   /// Whether it sets a background image variable, whose surfaces are
+   /// translucent for the image under them.
+   image:       bool,
 }
 
 impl CachedSpec {
@@ -213,6 +216,7 @@ impl CachedSpec {
          shader: spec.has_shader,
          params: spec.reads_params(),
          diagnostics: spec.diagnostics.clone(),
+         image: !spec.diagnostics.image_vars.is_empty(),
       })
    }
 
@@ -1050,6 +1054,7 @@ pub fn reload_active() -> Result<Option<bool>, String> {
       w.pending = None;
    }
    drop(slot);
+   crate::looks::sync_active_theme_font();
    Ok(Some(active))
 }
 
@@ -1845,10 +1850,10 @@ fn build_active_colors(
       return (table, base_mode, 0, None);
    };
    let mut resolved = spec.for_mode(base_mode);
-   // Its surfaces are translucent for the shader under them, and with none
-   // drawing the window behind Discord would show through instead.
+   // Its surfaces are translucent for the shader or image under them, and
+   // with none drawing the window behind Discord would show through instead.
    let opaque;
-   if spec.shader && !crate::backdrop::drawn() {
+   if (spec.shader || spec.image) && !crate::backdrop::drawn() {
       let lowest = lookup_token_mut(hooks.get_mut, &mut table, LOWEST_BACKGROUND)
          // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside `table`.
          .map_or(Color::rgb(0, 0, 0), |ptr| Color::from_rgba_u32(unsafe { ptr.read() }));

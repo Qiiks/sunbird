@@ -614,6 +614,7 @@ pub fn open_gate_only(home: &Path) -> Result<(), Error> {
 pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
    safe_mode::begin(&home);
    mana_theme::load_persisted(&home);
+   looks::sync_active_theme_font();
    // `recovery` stages plugins for the loader it installs on every OS.
    phoenix_runtime::update::adopt_staged(&home, &home.join("plugins"));
    let prepared = PREPARED
