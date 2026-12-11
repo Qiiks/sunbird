@@ -277,6 +277,11 @@ mod tests {
          Some(Color::rgba(99, 99, 99, 128))
       );
       assert_eq!(parse_css_color("oklch(0.5 0)"), None);
+      // CSS whitespace (tab, newline) separates oklch arguments too.
+      assert_eq!(
+         parse_css_color("oklch(70%\n0.15\t240)"),
+         parse_css_color("oklch(70% 0.15 240)")
+      );
       // color-mix in hsl (Midnight derived accents).
       assert_eq!(
          parse_css_color("color-mix(in hsl, #ff0000 50%, #0000ff)"),
@@ -288,6 +293,19 @@ mod tests {
       );
       assert_eq!(
          parse_css_color("color-mix(in srgb, #ff0000, #0000ff)"),
+         None
+      );
+      // Prelude spacing is whitespace, not the exact string "in hsl".
+      assert_eq!(
+         parse_css_color("color-mix(in  hsl, #ff0000 50%, #0000ff)"),
+         Some(Color::rgba(255, 0, 255, 255))
+      );
+      assert_eq!(
+         parse_css_color("color-mix(in\thsl, #ff0000 50%, #0000ff)"),
+         parse_css_color("color-mix(in hsl, #ff0000 50%, #0000ff)")
+      );
+      assert_eq!(
+         parse_css_color("color-mix(in hsl longer, #ff0000, #0000ff)"),
          None
       );
       let hsl = parse_css_color("hsl(240deg, 100%, 50%)").expect("hsl");

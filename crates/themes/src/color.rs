@@ -262,7 +262,7 @@ fn color_args(text: &str) -> Option<Vec<(f32, &str)>> {
    }
    let inner = &text[open + 1..close];
    let args = inner
-      .split([' ', ',', '/', '\t'])
+      .split([' ', ',', '/', '\t', '\n', '\r', '\x0C'])
       .filter(|t| !t.is_empty())
       .map(parse_number)
       .collect::<Option<Vec<_>>>()?;
@@ -528,7 +528,8 @@ fn color_mix_hsl(text: &str, depth: usize) -> Option<Color> {
    }
    let inner = &text[text.find('(')? + 1..text.rfind(')')?];
    let parts = split_top_level_commas(inner);
-   if parts.len() != 3 || parts[0].trim() != "in hsl" {
+   let prelude: Vec<&str> = parts[0].split_whitespace().collect();
+   if parts.len() != 3 || prelude != ["in", "hsl"] {
       return None;
    }
    let (first, first_pct) = color_mix_operand(parts[1], depth)?;
