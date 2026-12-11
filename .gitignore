@@ -43,6 +43,7 @@
 !crates/themes/tests/
 !crates/themes/tests/*.rs
 !crates/themes/tests/fixtures/
+!crates/themes/tests/fixtures/*.css
 !crates/themes/tests/fixtures/corpus/
 !crates/themes/tests/fixtures/corpus/*.css
 !crates/inject/testdata/

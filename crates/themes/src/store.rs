@@ -352,6 +352,52 @@ mod tests {
    }
 
    #[test]
+   fn color_mix_hue_tie_premultiply_weights_and_depth() {
+      // Exact 180-degree difference keeps its sign: red -> cyan midpoint 90.
+      assert_eq!(
+         parse_css_color("color-mix(in hsl, #ff0000, #00ffff)"),
+         Some(Color::rgb(127, 255, 0))
+      );
+      // Transparent operand must not darken or desaturate red.
+      assert_eq!(
+         parse_css_color("color-mix(in hsl, #ff0000, transparent)"),
+         Some(Color::rgba(255, 0, 0, 128))
+      );
+      // Literal weights above 100% are invalid.
+      assert_eq!(parse_css_color("color-mix(in hsl, red 120%, blue)"), None);
+      assert!(parse_css_color("color-mix(in hsl, red 80%, blue 80%)").is_some());
+      // Nesting past the budget is rejected instead of recursing unbounded.
+      let mut nested = "red".to_owned();
+      for _ in 0..12 {
+         nested = format!("color-mix(in hsl, {nested} 50%, blue)");
+      }
+      assert_eq!(parse_css_color(&nested), None);
+      // A failed weighted operand is not retried as a whole.
+      let mut failed = "notacolor".to_owned();
+      for _ in 0..6 {
+         failed = format!("color-mix(in hsl, {failed} 50%, red)");
+      }
+      assert_eq!(parse_css_color(&failed), None);
+   }
+
+   #[test]
+   fn component_attribute_cannot_become_palette() {
+      let css = r#"
+         .theme-dark[class*="sidebar"] { --background-primary: #ffffff; }
+         @supports (display: grid) { :root { --accent: #fff; } }
+         :root { --background-primary: #161921; }
+      "#;
+      let spec = ThemeSpec::parse_css(css);
+      assert_eq!(spec.diagnostics.dropped_rules, 2);
+      assert_eq!(spec.diagnostics.dropped_vars, 2);
+      let resolved = spec.resolve(ThemeMode::Dark);
+      assert_eq!(
+         resolved.tokens["background-base-low"],
+         Color::rgb(0x16, 0x19, 0x21)
+      );
+   }
+
+   #[test]
    fn carries_first_font_family() {
       let spec = ThemeSpec::parse_css(":root { --font-primary: 'Karla', sans-serif; }");
       assert_eq!(spec.font_primary.as_deref(), Some("Karla"));

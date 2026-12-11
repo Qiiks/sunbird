@@ -186,10 +186,15 @@ fn classify_single_selector(selector: &str) -> Option<Scope> {
       return None;
    }
    // Palette-block wrappers (`:not(div[...]).theme-dark`): judge the
-   // stripped form; component classes in it still fail classification.
+   // stripped form; component classes in it still fail classification. The
+   // retry is limited to selectors carrying `:not(` or rooted at an element
+   // or root token, so `.theme-dark[class*="sidebar"]` cannot launder a
+   // component attribute into a global palette rule.
    if trimmed.contains('[') || trimmed.to_ascii_lowercase().contains(":not(") {
+      let rootish = trimmed.starts_with(|c: char| c.is_ascii_alphabetic() || c == ':' || c == '*');
       let stripped = strip_selector_wrappers(trimmed);
       if stripped != trimmed
+         && (rootish || trimmed.to_ascii_lowercase().contains(":not("))
          && let Some(scope) = classify_single_selector(&stripped)
       {
          return Some(scope);
@@ -545,6 +550,13 @@ fn parse_blocks(
       if selector.starts_with('@') {
          if !apply_media_block(selector, body, depth, forced_scope, parsed) {
             parsed.dropped_rules += 1;
+            // A rejected block at-rule still declares variables (for example
+            // `@supports { :root { --accent: ... } }`): count them so the
+            // diagnostics name what was lost, without admitting them.
+            let mut nested = ParsedCss::default();
+            parse_blocks(body, depth + 1, forced_scope, &mut nested);
+            parsed.dropped_vars +=
+               nested.root.len() + nested.dark.len() + nested.light.len() + nested.dropped_vars;
          }
          continue;
       }
