@@ -1939,6 +1939,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sunbird-backdrop-layer"
+version = "0.8.1"
+
+[[package]]
 name = "sunbird-sdk"
 version = "0.8.1"
 dependencies = [

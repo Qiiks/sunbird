@@ -84,7 +84,7 @@ impl Reason {
 /// Why no shader draws under the theme showing, when one should and a
 /// reason is known. `None` while one draws or is still starting.
 fn reason() -> Option<Reason> {
-   if !crate::mana_theme::background_shader() || drawn() {
+   if !crate::mana_theme::background_shader() || native::backdrop() == Backdrop::Drawn {
       return None;
    }
    let plugin = phoenix_runtime::plugins()

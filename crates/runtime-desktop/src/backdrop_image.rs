@@ -5,19 +5,20 @@
 //! method lets a decoded theme background (from `--background-image`) draw
 //! as a fullscreen textured triangle right after the clear, under GPUI's own
 //! draws, mirroring how the shader-background plugin draws `@shader`
-//! backgrounds there. Other platforms have no drawing yet: their surfaces
-//! stay opaque through the fallback in `mana_theme`.
+//! backgrounds there. Linux draws through the `sunbird-backdrop-layer`
+//! Vulkan layer instead. macOS has no drawing yet: its surfaces stay opaque
+//! through the fallback in `mana_theme`, and diagnostics name the image.
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn set_theme_image(_url: Option<String>) {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub const fn active() -> bool {
    false
 }
 
-#[cfg(not(windows))]
-pub const fn install(_image: &phoenix_hook::image::Image<'static>) {}
+#[cfg(not(any(windows, target_os = "linux")))]
+pub const fn install(_image: &phoenix_hook::image::Image<'static>, _home: &std::path::Path) {}
 
 #[cfg(windows)]
 mod imp {
@@ -25,9 +26,14 @@ mod imp {
       ffi::c_void,
       sync::{
          Arc,
+         Condvar,
          Mutex,
          OnceLock,
          PoisonError,
+         atomic::{
+            AtomicBool,
+            Ordering,
+         },
       },
    };
 
@@ -76,9 +82,10 @@ mod imp {
    const DEV_CREATE_RASTERIZER_STATE: usize = 22;
    const DEV_CREATE_SAMPLER_STATE: usize = 23;
    const RELEASE: usize = 2;
-   // ID3D11View::GetResource, ID3D11Resource::GetDesc.
+   // ID3D11View::GetResource; ID3D11Texture2D::GetDesc (7 base slots, then
+   // 3 ID3D11Resource methods, then ID3D11Texture2D::GetDesc).
    const RTV_GET_RESOURCE: usize = 7;
-   const RESOURCE_GET_DESC: usize = 9;
+   const RESOURCE_GET_DESC: usize = 10;
 
    struct Decoded {
       url:    String,
@@ -87,13 +94,33 @@ mod imp {
       rgba:   Vec<u8>,
    }
 
-   static PENDING: Mutex<Option<String>> = Mutex::new(None);
-   static IMAGE: Mutex<Option<Arc<Decoded>>> = Mutex::new(None);
+   struct ImageState {
+      generation: u64,
+      pending:    Option<String>,
+      loaded_url: Option<String>,
+      failed_url: Option<String>,
+      image:      Option<Arc<Decoded>>,
+   }
+
+   static IMAGE_STATE: Mutex<ImageState> = Mutex::new(ImageState {
+      generation: 0,
+      pending:    None,
+      loaded_url: None,
+      failed_url: None,
+      image:      None,
+   });
+   static WORKER_NOTIFY: Condvar = Condvar::new();
+   static WORKER_STARTED: OnceLock<()> = OnceLock::new();
+   /// Set only after a frame actually draws the image, so a decoded but
+   /// undrawn picture never counts as a backdrop for the opaque fallback.
+   static DRAWN: AtomicBool = AtomicBool::new(false);
+   static GPU_FAILED: Mutex<Option<(usize, String)>> = Mutex::new(None);
    static GPU: Mutex<Option<Box<GpuImage>>> = Mutex::new(None);
    static ORIG_CLEAR: OnceLock<usize> = OnceLock::new();
 
    struct GpuImage {
       device:  Obj,
+      url:     String,
       texture: Obj,
       srv:     Obj,
       vs:      Obj,
@@ -234,61 +261,123 @@ mod imp {
       mutex.lock().unwrap_or_else(PoisonError::into_inner)
    }
 
-   /// Records the showing theme's background image, fetching and decoding it
-   /// on a thread; the previous picture clears until the new one is ready.
+   fn fetch_decode(url: &str) -> Option<Decoded> {
+      let bytes = phoenix_runtime::fetch::get(url).ok()?;
+      let dims_reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+         .with_guessed_format()
+         .ok()?;
+      let (width, height) = dims_reader.into_dimensions().ok()?;
+      if width == 0 || height == 0 || width > 8192 || height > 8192 {
+         return None;
+      }
+      let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+         .with_guessed_format()
+         .ok()?;
+      let img = reader.decode().ok()?.to_rgba8();
+      Some(Decoded {
+         url:    url.to_owned(),
+         width:  img.width(),
+         height: img.height(),
+         rgba:   img.into_raw(),
+      })
+   }
+
+   fn worker_loop() {
+      loop {
+         let (url, generation) = {
+            let mut state = lock(&IMAGE_STATE);
+            loop {
+               if let Some(pending) = &state.pending
+                  && state.loaded_url.as_deref() != Some(pending.as_str())
+                  && state.failed_url.as_deref() != Some(pending.as_str())
+               {
+                  break (pending.clone(), state.generation);
+               }
+               state = WORKER_NOTIFY
+                  .wait(state)
+                  .unwrap_or_else(PoisonError::into_inner);
+            }
+         };
+         let decoded = fetch_decode(&url);
+         let published = {
+            let mut state = lock(&IMAGE_STATE);
+            if state.generation == generation && state.pending.as_deref() == Some(url.as_str()) {
+               match decoded {
+                  Some(decoded) => {
+                     state.loaded_url = Some(url.clone());
+                     state.failed_url = None;
+                     state.image = Some(Arc::new(decoded));
+                  },
+                  None => {
+                     state.failed_url = Some(url.clone());
+                     state.loaded_url = None;
+                     state.image = None;
+                  },
+               }
+               true
+            } else {
+               false
+            }
+         };
+         if published {
+            crate::backdrop::changed();
+         }
+      }
+   }
+
+   /// Records the showing theme's background image; one worker fetches and
+   /// decodes it, and the previous picture clears until the new one is
+   /// ready. A failed fetch clears its loaded marker so re-selecting the
+   /// same theme retries it.
    pub fn set_theme_image(url: Option<String>) {
       {
-         let mut pending = lock(&PENDING);
-         if *pending == url {
+         let mut state = lock(&IMAGE_STATE);
+         let same = state.pending == url && (state.loaded_url == url || state.failed_url != url);
+         if same {
             return;
          }
-         *pending = url.clone();
+         state.generation = state.generation.wrapping_add(1);
+         state.pending = url;
+         state.loaded_url = None;
+         state.failed_url = None;
+         state.image = None;
       }
-      match url {
-         None => {
-            *lock(&IMAGE) = None;
-         },
-         Some(url) => {
-            std::thread::spawn(move || {
-               let decoded = phoenix_runtime::fetch::get(&url).ok().and_then(|bytes| {
-                  let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
-                  let (width, height) = (img.width(), img.height());
-                  (width <= 8192 && height <= 8192).then(|| {
-                     Decoded {
-                        url: url.clone(),
-                        width,
-                        height,
-                        rgba: img.into_raw(),
-                     }
-                  })
-               });
-               if lock(&PENDING).as_deref() == Some(url.as_str()) {
-                  *lock(&IMAGE) = decoded.map(Arc::new);
-                  crate::modal::force_redraw();
-               }
-            });
-         },
-      }
+      DRAWN.store(false, Ordering::Release);
+      WORKER_STARTED.get_or_init(|| {
+         let _ = std::thread::Builder::new()
+            .name("sunbird-backdrop-image".to_owned())
+            .spawn(worker_loop);
+      });
+      WORKER_NOTIFY.notify_all();
+      crate::backdrop::changed();
    }
 
    #[must_use]
    pub fn active() -> bool {
-      lock(&IMAGE).is_some()
+      DRAWN.load(Ordering::Acquire) && lock(&IMAGE_STATE).image.is_some()
    }
 
    /// Hooks `ID3D11DeviceContext::ClearRenderTargetView` (the method Discord's
    /// Windows renderer clears its window backbuffer with every frame).
-   pub fn install(image: &Image<'static>) {
+   pub fn install(_image: &Image<'static>, _home: &std::path::Path) {
       let Some(addr) = clear_render_target_view_addr() else {
          log::warn!("backdrop image: D3D11 device unavailable, backgrounds draw nothing");
          return;
       };
-      // SAFETY: `addr` is the live vtable entry of a context created for
-      // this lookup; `detour` matches its signature. Installed during
-      // `prepare`, before Discord's render thread draws.
-      match unsafe { image.hook_entry(addr, detour as usize) } {
-         Ok(trampoline) => {
-            let _ = ORIG_CLEAR.set(trampoline);
+      use phoenix_hook::Hook as _;
+      // SAFETY: `addr` is the live vtable entry for
+      // `ID3D11DeviceContext::ClearRenderTargetView` in d3d11.dll, and
+      // `detour` matches its signature. It lives outside Discord's image
+      // segments, so attach directly instead of validating it against
+      // Discord's image. Installed during `prepare`, before Discord's
+      // render thread draws.
+      let target = std::ptr::NonNull::new(addr as *mut std::ffi::c_void)
+         .expect("D3D11 entry point is nonzero");
+      let detour_ptr =
+         std::ptr::NonNull::new(detour as *mut std::ffi::c_void).expect("detour is nonzero");
+      match unsafe { phoenix_hook::Inline::attach(target, detour_ptr) } {
+         Ok(hook) => {
+            let _ = ORIG_CLEAR.set(hook.original().addr().get());
             log::info!("backdrop image: hooked ClearRenderTargetView @ {addr:#x}");
          },
          Err(err) => log::warn!("backdrop image: ClearRenderTargetView hook failed: {err}"),
@@ -349,7 +438,9 @@ mod imp {
       if ctx.is_null() || rtv.is_null() {
          return;
       }
-      let Some(img) = lock(&IMAGE).clone() else {
+      let Some(img) = lock(&IMAGE_STATE).image.clone() else {
+         *lock(&GPU) = None;
+         DRAWN.store(false, Ordering::Release);
          return;
       };
       let mut resource: Obj = std::ptr::null_mut();
@@ -359,11 +450,33 @@ mod imp {
       if resource.is_null() {
          return;
       }
+      // GetDesc lives on ID3D11Texture2D; confirm the resource is one
+      // before calling slot 10 through it.
+      let mut texture: Obj = std::ptr::null_mut();
+      let iid_texture2d: [u8; 16] = [
+         0x9B, 0x8B, 0x9D, 0x6F, 0xB1, 0xDD, 0x9D, 0x4F, 0x88, 0xBC, 0x7E, 0x33, 0xDB, 0x79, 0x09,
+         0x11,
+      ];
+      // SAFETY: resource is a live AddRef'ed ID3D11Resource from GetResource;
+      // IUnknown::QueryInterface (slot 0) with the ID3D11Texture2D IID either
+      // returns a live AddRef'ed texture interface or fails without writing
+      // `texture`.
+      let qi: unsafe extern "system" fn(Obj, *const u8, *mut Obj) -> i32 =
+         unsafe { slot_fn(resource, 0) };
+      if unsafe { qi(resource, iid_texture2d.as_ptr(), &mut texture) } < 0 || texture.is_null() {
+         // SAFETY: resource is the live texture GetResource returned.
+         unsafe { release(resource) };
+         return;
+      }
       let mut tex_desc = [0_u8; 48];
       let get_desc: unsafe extern "system" fn(Obj, *mut u8) =
-         unsafe { slot_fn(resource, RESOURCE_GET_DESC) };
-      unsafe { get_desc(resource, tex_desc.as_mut_ptr()) };
-      // SAFETY: resource is the live texture GetResource returned (AddRef'ed).
+         unsafe { slot_fn(texture, RESOURCE_GET_DESC) };
+      // SAFETY: texture is the validated ID3D11Texture2D above, and tex_desc
+      // is the 48-byte D3D11_TEXTURE2D_DESC layout it fills.
+      unsafe { get_desc(texture, tex_desc.as_mut_ptr()) };
+      // SAFETY: texture and resource are live AddRef'ed objects from the
+      // QueryInterface and GetResource calls above.
+      unsafe { release(texture) };
       unsafe { release(resource) };
       let width = u32::from_ne_bytes(tex_desc[0..4].try_into().expect("desc width"));
       let height = u32::from_ne_bytes(tex_desc[4..8].try_into().expect("desc height"));
@@ -378,25 +491,52 @@ mod imp {
          return;
       }
       let mut slot = lock(&GPU);
-      if slot.as_deref().is_none_or(|gpu| gpu.device != device) {
-         *slot = create_gpu(device, &img).map(Box::new);
+      if slot
+         .as_deref()
+         .is_some_and(|gpu| gpu.device != device || gpu.url != img.url)
+      {
+         *slot = None;
+      }
+      if slot.is_none() {
+         let failed = lock(&GPU_FAILED)
+            .as_ref()
+            .is_some_and(|(dev, url)| *dev == device as usize && *url == img.url);
+         if !failed {
+            match create_gpu(device, &img) {
+               Some(gpu) => *slot = Some(Box::new(gpu)),
+               None => {
+                  *lock(&GPU_FAILED) = Some((device as usize, img.url.clone()));
+               },
+            }
+         }
       }
       let Some(gpu) = slot.as_deref_mut() else {
          // SAFETY: device is the live object GetDevice returned (AddRef'ed).
          unsafe { release(device) };
          return;
       };
-      unsafe { draw_fullscreen(ctx, rtv, gpu as *mut GpuImage, width, height) };
+      let drawn_now = unsafe { draw_fullscreen(ctx, rtv, gpu as *mut GpuImage, width, height) };
       // SAFETY: device is the live object GetDevice returned (AddRef'ed).
       unsafe { release(device) };
+      drop(slot);
+      if drawn_now && !DRAWN.swap(true, Ordering::AcqRel) {
+         crate::backdrop::changed();
+      }
    }
 
    fn compile_shader(entry_target: &str, source: &str) -> Option<Vec<u8>> {
-      let compiler_name: Vec<u16> = "d3dcompiler_47.dll\0".encode_utf16().collect();
-      let module = unsafe { LoadLibraryW(compiler_name.as_ptr()) };
-      if module.is_null() {
+      static COMPILER: OnceLock<usize> = OnceLock::new();
+      let module = *COMPILER.get_or_init(|| {
+         let compiler_name: Vec<u16> = "d3dcompiler_47.dll\0".encode_utf16().collect();
+         // SAFETY: compiler_name is a NUL-terminated UTF-16 string built
+         // above; the module reference is intentionally held for the
+         // process lifetime so it is loaded only once.
+         unsafe { LoadLibraryW(compiler_name.as_ptr()) as usize }
+      });
+      if module == 0 {
          return None;
       }
+      let module = module as Obj;
       let compile: D3DCompileFn = unsafe {
          std::mem::transmute_copy(&GetProcAddress(module, b"D3DCompile\0".as_ptr().cast()))
       };
@@ -433,6 +573,7 @@ mod imp {
    fn create_gpu(device: Obj, img: &Decoded) -> Option<GpuImage> {
       let mut gpu = GpuImage {
          device,
+         url: img.url.clone(),
          texture: std::ptr::null_mut(),
          srv: std::ptr::null_mut(),
          vs: std::ptr::null_mut(),
@@ -474,7 +615,7 @@ mod imp {
       }
       let mut srv_desc = [0_u8; 40];
       srv_desc[0..4].copy_from_slice(&28_u32.to_ne_bytes());
-      srv_desc[4..8].copy_from_slice(&2_u32.to_ne_bytes());
+      srv_desc[4..8].copy_from_slice(&3_u32.to_ne_bytes());
       srv_desc[12..16].copy_from_slice(&1_u32.to_ne_bytes());
       let create_srv: unsafe extern "system" fn(Obj, Obj, *const u8, *mut Obj) -> i32 =
          unsafe { slot_fn(device, DEV_CREATE_SHADER_RESOURCE_VIEW) };
@@ -530,37 +671,25 @@ mod imp {
       if unsafe { create_samp(device, samp_desc.as_ptr(), &mut gpu.sampler) } < 0 {
          return None;
       }
-      #[repr(C)]
-      struct BlendDesc {
-         blend_enable:     u8,
-         _pad0:            [u8; 3],
-         src_blend:        u32,
-         dest_blend:       u32,
-         blend_op:         u32,
-         src_blend_alpha:  u32,
-         dest_blend_alpha: u32,
-         blend_op_alpha:   u32,
-         write_mask:       u8,
-         _pad1:            [u8; 3],
-      }
-      let blend_desc = BlendDesc {
-         blend_enable:     0,
-         _pad0:            [0; 3],
-         src_blend:        1,
-         dest_blend:       0,
-         blend_op:         1,
-         src_blend_alpha:  1,
-         dest_blend_alpha: 0,
-         blend_op_alpha:   1,
-         write_mask:       0xF,
-         _pad1:            [0; 3],
-      };
-      let create_blend: unsafe extern "system" fn(Obj, *const BlendDesc, *mut Obj) -> i32 =
+      // D3D11_BLEND_DESC: two BOOLs, then eight 32-byte render-target
+      // records; blending off everywhere, target 0 writes all channels
+      // (its WriteMask byte sits at offset 8 + 28).
+      let mut blend_desc = [0_u8; 264];
+      blend_desc[8 + 28] = 0xF;
+      let create_blend: unsafe extern "system" fn(Obj, *const u8, *mut Obj) -> i32 =
          unsafe { slot_fn(device, DEV_CREATE_BLEND_STATE) };
-      if unsafe { create_blend(device, &blend_desc, &mut gpu.blend) } < 0 {
+      if unsafe { create_blend(device, blend_desc.as_ptr(), &mut gpu.blend) } < 0 {
          return None;
       }
-      let dss_desc = [0_u8; 32];
+      // D3D11_DEPTH_STENCIL_DESC (52 bytes): depth and stencil disabled,
+      // with valid enum defaults for the ignored comparison/op fields.
+      let mut dss_desc = [0_u8; 52];
+      dss_desc[8..12].copy_from_slice(&7_u32.to_ne_bytes());
+      for at in [20, 24, 28, 36, 40, 44] {
+         dss_desc[at..at + 4].copy_from_slice(&1_u32.to_ne_bytes());
+      }
+      dss_desc[32..36].copy_from_slice(&8_u32.to_ne_bytes());
+      dss_desc[48..52].copy_from_slice(&8_u32.to_ne_bytes());
       let create_dss: unsafe extern "system" fn(Obj, *const u8, *mut Obj) -> i32 =
          unsafe { slot_fn(device, DEV_CREATE_DEPTH_STENCIL_STATE) };
       if unsafe { create_dss(device, dss_desc.as_ptr(), &mut gpu.dss) } < 0 {
@@ -596,7 +725,13 @@ mod imp {
    }
 
    #[allow(clippy::too_many_lines)]
-   unsafe fn draw_fullscreen(ctx: Obj, rtv: Obj, gpu: *mut GpuImage, width: u32, height: u32) {
+   unsafe fn draw_fullscreen(
+      ctx: Obj,
+      rtv: Obj,
+      gpu: *mut GpuImage,
+      width: u32,
+      height: u32,
+   ) -> bool {
       // Save the state we are about to replace; GPUI rebinds most of it per
       // draw, but restore it all so nothing of ours leaks into its passes.
       let mut saved_rtv: Obj = std::ptr::null_mut();
@@ -734,13 +869,17 @@ mod imp {
          row_pitch:   0,
          depth_pitch: 0,
       };
-      if unsafe { map(ctx, gpu_ref.cb, 0, 1, 0, &mut mapped) } >= 0 && !mapped.p_data.is_null() {
+      let mut uploaded = false;
+      if unsafe { map(ctx, gpu_ref.cb, 0, 3, 0, &mut mapped) } >= 0 && !mapped.p_data.is_null() {
          unsafe { std::ptr::copy_nonoverlapping(cover.as_ptr(), mapped.p_data.cast::<f32>(), 4) };
          let unmap: unsafe extern "system" fn(Obj, Obj, u32) = unsafe { slot_fn(ctx, CTX_UNMAP) };
          unsafe { unmap(ctx, gpu_ref.cb, 0) };
+         uploaded = true;
       }
-      let draw: unsafe extern "system" fn(Obj, u32, u32) = unsafe { slot_fn(ctx, CTX_DRAW) };
-      unsafe { draw(ctx, 3, 0) };
+      if uploaded {
+         let draw: unsafe extern "system" fn(Obj, u32, u32) = unsafe { slot_fn(ctx, CTX_DRAW) };
+         unsafe { draw(ctx, 3, 0) };
+      }
 
       // Restore everything saved above.
       if saved_rtv.is_null() {
@@ -756,11 +895,11 @@ mod imp {
       unsafe { set_layout(ctx, saved_layout) };
       unsafe { set_blend(ctx, saved_blend, saved_blend_factor.as_ptr(), saved_mask) };
       unsafe { set_dss(ctx, saved_dss, saved_ref) };
-      if !saved_rs.is_null() {
-         unsafe { set_rs(ctx, saved_rs) };
-      }
+      unsafe { set_rs(ctx, saved_rs) };
       if vp_count > 0 {
          unsafe { set_vp(ctx, 1, &saved_vp) };
+      } else {
+         unsafe { set_vp(ctx, 0, std::ptr::null()) };
       }
       for obj in [
          saved_rtv,
@@ -781,10 +920,238 @@ mod imp {
          // Get* state calls above (or null, which release skips).
          unsafe { release(obj) };
       }
+      uploaded
    }
 }
 
 #[cfg(windows)]
+pub use imp::{
+   active,
+   install,
+   set_theme_image,
+};
+
+#[cfg(target_os = "linux")]
+mod imp {
+   use std::{
+      path::{
+         Path,
+         PathBuf,
+      },
+      sync::{
+         Mutex,
+         OnceLock,
+         PoisonError,
+         atomic::{
+            AtomicU64,
+            Ordering,
+         },
+      },
+   };
+
+   static PENDING: Mutex<Option<String>> = Mutex::new(None);
+   static GENERATION: AtomicU64 = AtomicU64::new(0);
+   static HOME_DIR: OnceLock<PathBuf> = OnceLock::new();
+   static MARKER: OnceLock<PathBuf> = OnceLock::new();
+
+   fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+      mutex.lock().unwrap_or_else(PoisonError::into_inner)
+   }
+
+   /// Records the showing theme's background image and, on a thread, fetches
+   /// and decodes it into the layer's file (`backdrop-image.rgba`, layout in
+   /// sunbird-backdrop-layer). The layer reloads it when the file changes.
+   pub fn set_theme_image(url: Option<String>) {
+      let generation = {
+         let mut pending = lock(&PENDING);
+         if *pending == url {
+            return;
+         }
+         pending.clone_from(&url);
+         drop(pending);
+         GENERATION.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+      };
+      let Some(home) = HOME_DIR.get().cloned() else {
+         return;
+      };
+      let _ = std::fs::remove_file(home.join("backdrop-image.rgba"));
+      if let Some(url) = url {
+         std::thread::spawn(move || {
+            let decoded = phoenix_runtime::fetch::get(&url).ok().and_then(|bytes| {
+               let dims_reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+                  .with_guessed_format()
+                  .ok()?;
+               let (width, height) = dims_reader.into_dimensions().ok()?;
+               if width == 0 || height == 0 || width > 8192 || height > 8192 {
+                  return None;
+               }
+               let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+                  .with_guessed_format()
+                  .ok()?;
+               let img = reader.decode().ok()?.to_rgba8();
+               Some((img.width(), img.height(), img.into_raw()))
+            });
+            let Some((width, height, rgba)) = decoded else {
+               let clear = {
+                  let pending = lock(&PENDING);
+                  GENERATION.load(Ordering::SeqCst) == generation
+                     && pending.as_deref() == Some(url.as_str())
+               };
+               if clear {
+                  *lock(&PENDING) = None;
+               }
+               return;
+            };
+            let stale = {
+               let pending = lock(&PENDING);
+               GENERATION.load(Ordering::SeqCst) != generation
+                  || pending.as_deref() != Some(url.as_str())
+            };
+            if stale {
+               return;
+            }
+            let mut out = Vec::with_capacity(12 + rgba.len());
+            out.extend_from_slice(b"SBIM");
+            out.extend_from_slice(&width.to_le_bytes());
+            out.extend_from_slice(&height.to_le_bytes());
+            out.extend_from_slice(&rgba);
+            let tmp = home.join("backdrop-image.rgba.tmp");
+            if std::fs::write(&tmp, &out).is_ok() && GENERATION.load(Ordering::SeqCst) == generation
+            {
+               let _ = std::fs::rename(&tmp, home.join("backdrop-image.rgba"));
+               crate::modal::force_redraw();
+               crate::backdrop::changed();
+            }
+         });
+      }
+   }
+
+   /// True only after the layer has actually drawn once (its ready marker),
+   /// so surfaces stay opaque until a background really is behind them.
+   #[must_use]
+   pub fn active() -> bool {
+      MARKER.get().is_some_and(|path| path.exists())
+   }
+
+   /// Arms the Vulkan layer: writes its manifest into the Sunbird home and
+   /// points the loader at it. Runs during `prepare`, before Discord
+   /// creates its Vulkan instance, so the layer joins its dispatch.
+   pub fn install(_image: &phoenix_hook::image::Image<'static>, home: &Path) {
+      let _ = HOME_DIR.set(home.to_path_buf());
+      let marker = home.join("backdrop-layer.ready");
+      let _ = MARKER.set(marker.clone());
+      let _ = std::fs::remove_file(&marker);
+      let Some(lib) = locate_layer_lib(home) else {
+         log::warn!(
+            "backdrop image: Vulkan layer library not found next to the loader, Linux backgrounds \
+             draw nothing (opaque fallback applies)"
+         );
+         return;
+      };
+      let dir = home.join("vulkan-layers");
+      if std::fs::create_dir_all(&dir).is_err() {
+         log::warn!("backdrop image: cannot create {}", dir.display());
+         return;
+      }
+      let manifest = format!(
+         "{{\"file_format_version\":\"1.0.0\",\"layer\":{{\"name\":\"VK_LAYER_SUNBIRD_background\"\
+          ,\"type\":\"GLOBAL\",\"library_path\":{},\"api_version\":\"1.0.0\",\"\
+          implementation_version\":\"1\",\"description\":\"Sunbird theme background \
+          images\",\"disable_environment\":{{\"SUNBIRD_BACKDROP_LAYER_DISABLE\":\"1\"}},\"\
+          enable_environment\":{{\"SUNBIRD_LAYER_ENABLE\":\"1\"}}}}}}",
+         json_string(&lib.to_string_lossy())
+      );
+      write_atomic(&dir.join("SunbirdBackground.json"), manifest.as_bytes());
+      set_env("SUNBIRD_LAYER_ENABLE", "1");
+      let dir_s = dir.to_string_lossy();
+      let existing = std::env::var("VK_IMPLICIT_LAYER_PATH").unwrap_or_default();
+      let joined = if existing.is_empty() {
+         dir_s.into_owned()
+      } else if existing.split(':').any(|p| p == dir_s) {
+         existing
+      } else {
+         format!("{dir_s}:{existing}")
+      };
+      set_env("VK_IMPLICIT_LAYER_PATH", &joined);
+      set_env(
+         "SUNBIRD_BACKDROP_IMAGE",
+         &home.join("backdrop-image.rgba").to_string_lossy(),
+      );
+      set_env("SUNBIRD_BACKDROP_READY_MARKER", &marker.to_string_lossy());
+      if std::env::var_os("SUNBIRD_BACKDROP_LAYER_LOG").is_none() {
+         set_env(
+            "SUNBIRD_BACKDROP_LAYER_LOG",
+            &home.join("backdrop-layer.log").to_string_lossy(),
+         );
+      }
+      log::info!("backdrop image: Vulkan layer armed ({})", lib.display());
+   }
+
+   fn json_string(s: &str) -> String {
+      format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+   }
+
+   fn write_atomic(path: &Path, bytes: &[u8]) {
+      if std::fs::read(path).is_ok_and(|cur| cur == bytes) {
+         return;
+      }
+      let tmp = path.with_extension("json.tmp");
+      if std::fs::write(&tmp, bytes).is_ok() {
+         let _ = std::fs::rename(&tmp, path);
+      }
+   }
+
+   fn set_env(key: &str, value: &str) {
+      let (Ok(key), Ok(value)) = (std::ffi::CString::new(key), std::ffi::CString::new(value))
+      else {
+         return;
+      };
+      // SAFETY: called during prepare, before Discord spawns reader threads.
+      unsafe { libc::setenv(key.as_ptr(), value.as_ptr(), 1) };
+   }
+
+   fn locate_layer_lib(home: &Path) -> Option<PathBuf> {
+      if let Ok(path) = std::env::var("SUNBIRD_BACKDROP_LAYER_LIB") {
+         let path = PathBuf::from(path);
+         if path.exists() {
+            return Some(path);
+         }
+      }
+      if let Some(dir) = dladdr_dir() {
+         let sibling = dir.join("libsunbird_background.so");
+         if sibling.exists() {
+            return Some(sibling);
+         }
+      }
+      [
+         home.join("backdrop-layer").join("libsunbird_background.so"),
+         home.join("libsunbird_background.so"),
+      ]
+      .into_iter()
+      .find(|cand| cand.exists())
+   }
+
+   fn dladdr_dir() -> Option<PathBuf> {
+      let mut info: libc::Dl_info = unsafe { std::mem::MaybeUninit::zeroed().assume_init() };
+      // SAFETY: `install` is a live function in this library; dladdr only
+      // reads `info`, which outlives the call.
+      let rc = unsafe {
+         libc::dladdr(
+            install as *const std::ffi::c_void,
+            std::ptr::addr_of_mut!(info),
+         )
+      };
+      if rc == 0 || info.dli_fname.is_null() {
+         return None;
+      }
+      let path = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) }
+         .to_string_lossy()
+         .into_owned();
+      PathBuf::from(path).parent().map(Path::to_path_buf)
+   }
+}
+
+#[cfg(target_os = "linux")]
 pub use imp::{
    active,
    install,

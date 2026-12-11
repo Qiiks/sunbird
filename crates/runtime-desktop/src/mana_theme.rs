@@ -44,8 +44,8 @@ use phoenix_themes::{
    Picked,
    ResolvedPalette,
    ThemeConfig,
-   ThemeMode,
    ThemeDiagnostics,
+   ThemeMode,
    ThemeSpec,
    load_active_spec,
    load_config,
@@ -160,7 +160,11 @@ impl AlignedBuf {
       let mut words = vec![0u64; bytes.len().div_ceil(8)];
       // SAFETY: `words` has at least `bytes.len()` writable bytes.
       unsafe {
-         std::ptr::copy_nonoverlapping(bytes.as_ptr(), words.as_mut_ptr().cast::<u8>(), bytes.len());
+         std::ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            words.as_mut_ptr().cast::<u8>(),
+            bytes.len(),
+         );
       }
       Self {
          words,
@@ -191,11 +195,11 @@ impl AlignedBuf {
 /// CSS or expand `var()` chains under the state lock.
 #[derive(PartialEq)]
 struct CachedSpec {
-   dark:   ResolvedPalette,
-   light:  ResolvedPalette,
+   dark:        ResolvedPalette,
+   light:       ResolvedPalette,
    /// Whether the theme has a `@shader background` to show through its
    /// surfaces.
-   shader: bool,
+   shader:      bool,
    /// Whether its colors read its `@param`s, so picking one resolves them
    /// again.
    params:      bool,
@@ -204,11 +208,13 @@ struct CachedSpec {
    /// Whether it sets a background image variable, whose surfaces are
    /// translucent for the image under them.
    image:       bool,
+   /// Its background image URL, published to the backdrop drawer only
+   /// after this spec commits as the active theme.
+   image_url:   Option<String>,
 }
 
 impl CachedSpec {
    fn from_spec(spec: &ThemeSpec) -> Option<Self> {
-      crate::backdrop_image::set_theme_image(spec.background_image.clone());
       let dark = spec.resolve(ThemeMode::Dark);
       let light = spec.resolve(ThemeMode::Light);
       (dark.is_active() || light.is_active()).then_some(Self {
@@ -218,6 +224,7 @@ impl CachedSpec {
          params: spec.reads_params(),
          diagnostics: spec.diagnostics.clone(),
          image: !spec.diagnostics.image_vars.is_empty(),
+         image_url: spec.background_image.clone(),
       })
    }
 
@@ -242,29 +249,30 @@ struct BaseSnapshot {
    /// a Sunbird theme restores Nitro gradients cleanly.
    orig_gradient_tag:      u8,
    /// Discord's original static (`tag == 0`) `SemanticColors` pointer when the
-   /// base theme was static, restored on clear so Discord's own pointer is back.
+   /// base theme was static, restored on clear so Discord's own pointer is
+   /// back.
    orig_static_colors_ptr: Option<usize>,
 }
 
 struct ThemeState {
-   home:              Option<PathBuf>,
-   config:            ThemeConfig,
-   active_spec:       Option<CachedSpec>,
+   home:                Option<PathBuf>,
+   config:              ThemeConfig,
+   active_spec:         Option<CachedSpec>,
    /// Monotonic commit counter advanced under `STATE` on every theme/watch
    /// mutation so stale reloads or overlapping applies cannot win out of order.
-   generation:        u64,
+   generation:          u64,
    /// Whether an ephemeral JS override (`setCss`) is
    /// currently displayed on screen instead of the persisted `themes.json`
    /// stack.
-   ephemeral_active:  bool,
-   base:              Option<BaseSnapshot>,
+   ephemeral_active:    bool,
+   base:                Option<BaseSnapshot>,
    /// Whether the currently installed `ManaTheme` global is a Sunbird-patched
    /// copy (so a no-op clear does not overwrite an unmodified Nitro gradient).
-   patched_installed: bool,
+   patched_installed:   bool,
    /// Most recently installed `SemanticColors` bytes (themed or base), for
    /// live token inspection and Sunbird UI chrome.
-   active_colors:     Option<AlignedBuf>,
-   active_mode:       ThemeMode,
+   active_colors:       Option<AlignedBuf>,
+   active_mode:         ThemeMode,
    /// Fixed rotating ring of 8-byte-aligned owned `SemanticColors` buffers
    /// handed to Discord via tag 0. Slots are allocated once and never move.
    color_ring:          Vec<Box<[u64]>>,
@@ -344,8 +352,8 @@ fn lookup_token_mut(get_mut: GetMutFn, table: &mut AlignedBuf, name: &str) -> Op
 /// the decoded `colors_size` table, an unknown token must return null, and a
 /// sentinel write must touch only that 4-byte slot.
 fn validate_get_mut(get_mut: GetMutFn, colors_size: usize) -> bool {
-   const FILL: u8 = 0x5a;
-   const SENTINEL: u32 = 0xdead_beef;
+   const FILL: u8 = 0x5A;
+   const SENTINEL: u32 = 0xDEAD_BEEF;
    let mut table = AlignedBuf::filled(colors_size, FILL);
    let Some(slot) = lookup_token_mut(get_mut, &mut table, "background-base-low") else {
       return false;
@@ -354,7 +362,8 @@ fn validate_get_mut(get_mut: GetMutFn, colors_size: usize) -> bool {
    if lookup_token_mut(get_mut, &mut table, "__sunbird_nonexistent_token__").is_some() {
       return false;
    }
-   // SAFETY: `lookup_token_mut` verified `slot` is 4-aligned and inside `table`.
+   // SAFETY: `lookup_token_mut` verified `slot` is 4-aligned and inside
+   // `table`.
    unsafe { slot.write(SENTINEL) };
    // SAFETY: same verified slot.
    if unsafe { slot.read() } != SENTINEL {
@@ -398,7 +407,8 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       return;
    }
    // SAFETY: `mana_theme` verified `sync_pool`, `sync_theme`, `drop_in_place`,
-   // and `get_mut` are code entrypoints; `validate_get_mut` verifies `get_mut`'s ABI.
+   // and `get_mut` are code entrypoints; `validate_get_mut` verifies
+   // `get_mut`'s ABI.
    let (sync_pool, sync_theme, drop_in_place, get_mut): (
       SyncPoolFn,
       SyncThemeFn,
@@ -695,6 +705,7 @@ fn reload_watched(watched: &WatchedTheme) -> Result<(bool, Option<FileStamp>), S
    sync_radius_scale_for_state(&state, cached.as_ref());
    state.active_spec = cached;
    drop(state);
+   publish_backdrop();
    request_apply();
    Ok((active, stamp))
 }
@@ -754,6 +765,7 @@ pub fn load_persisted(home: &Path) {
       .as_deref()
       .filter(|_| shown)
       .and_then(|file| make_watch(themes_dir, file, true, gen_id, initial_stamp));
+   publish_backdrop();
    publish_watch(gen_id, watch);
    if should_flush {
       request_apply();
@@ -773,6 +785,7 @@ pub fn set_css(css: &str) -> bool {
       state.active_spec = cached;
       gen_id
    };
+   publish_backdrop();
    publish_watch(gen_id, None);
    request_apply();
    active
@@ -801,6 +814,7 @@ pub fn apply_file(themes_dir: &Path, file: &str) -> Result<bool, String> {
    sync_radius_scale_for_state(&state, cached.as_ref());
    state.active_spec = cached;
    drop(state);
+   publish_backdrop();
    let watch = make_watch(themes_dir.to_owned(), file, true, gen_id, stamp);
    publish_watch(gen_id, watch);
    request_apply();
@@ -859,6 +873,7 @@ pub fn restore_persisted() {
       .as_ref()
       .zip(cfg.active.as_deref())
       .and_then(|(h, file)| make_watch(h.join("themes"), file, true, gen_id, initial_stamp));
+   publish_backdrop();
    publish_watch(gen_id, watch);
    request_apply();
 }
@@ -912,6 +927,7 @@ pub fn set_quick_css(css: &str) -> Result<(), String> {
       };
       drop(state);
       if let Some((gen_id, watch)) = apply_now {
+         publish_backdrop();
          publish_watch(gen_id, watch);
          request_apply();
       }
@@ -1019,6 +1035,7 @@ fn show_settings() -> Result<(), String> {
       sync_radius_scale_for_state(&state, cached.as_ref());
       state.active_spec = cached;
       drop(state);
+      publish_backdrop();
       let watch = make_watch(themes_dir, file, true, gen_id, initial_stamp);
       publish_watch(gen_id, watch);
       request_apply();
@@ -1044,10 +1061,7 @@ pub fn reload_active() -> Result<Option<bool>, String> {
       return Ok(None);
    };
    let (active, stamp) = reload_watched(&watched)?;
-   let mut slot = WATCH_STATE
-      .0
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner);
+   let mut slot = WATCH_STATE.0.lock().unwrap_or_else(PoisonError::into_inner);
    if let Some(w) = slot.watched.as_mut()
       && w.generation == watched.generation
    {
@@ -1144,10 +1158,7 @@ pub fn color_to_hsla(color: Color, alpha: Option<f32>) -> [f32; 4] {
 /// Packs a `phoenix_themes::Color` as `0xAARRGGBB`.
 #[must_use]
 pub const fn color_to_argb(color: Color) -> u32 {
-   ((color.a as u32) << 24)
-      | ((color.r as u32) << 16)
-      | ((color.g as u32) << 8)
-      | (color.b as u32)
+   ((color.a as u32) << 24) | ((color.r as u32) << 16) | ((color.g as u32) << 8) | (color.b as u32)
 }
 
 /// Lock-free read of Sunbird's cached live UI palette (zero mutex or `get_mut`
@@ -1179,7 +1190,8 @@ fn refresh_palette_cache(hooks: &Hooks, colors: &AlignedBuf) {
    let mut pick = |names: &[&str], default: Color| -> Color {
       for name in names {
          if let Some(ptr) = lookup_token_mut(hooks.get_mut, &mut table, name) {
-            // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned inside `table`.
+            // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned inside
+            // `table`.
             return Color::from_rgba_u32(unsafe { ptr.read() });
          }
       }
@@ -1311,6 +1323,18 @@ pub fn debug_tokens(requested: Option<&[String]>) -> DebugTokens {
    }
 }
 
+/// Publishes the committed theme's background image (or clears it when the
+/// committed theme has none), after the commit that accepted it.
+fn publish_backdrop() {
+   let url = STATE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .active_spec
+      .as_ref()
+      .and_then(|spec| spec.image_url.clone());
+   crate::backdrop_image::set_theme_image(url);
+}
+
 fn request_apply() {
    if HOOKS.get().is_some() {
       PENDING_APPLY.store(true, Ordering::Release);
@@ -1332,18 +1356,27 @@ pub fn background_shader() -> bool {
 /// Applies the theme showing again when it has a background shader, after
 /// whether one draws changed.
 pub fn backdrop_changed() {
-   if background_shader() && HOOKS.get().is_some() {
+   let needs = background_shader()
+      || STATE
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .active_spec
+         .as_ref()
+         .is_some_and(|spec| spec.image_url.is_some());
+   if needs && HOOKS.get().is_some() {
       PENDING_APPLY.store(true, Ordering::Release);
       crate::modal::force_redraw();
    }
 }
 
 /// Drains any pending off-thread theme change on the GPUI UI thread with live
-/// `&mut App` (`app`). Called from `overlay_render_detour` and `section_detour`.
+/// `&mut App` (`app`). Called from `overlay_render_detour` and
+/// `section_detour`.
 ///
 /// # Safety
 ///
-/// `app` must be null or a valid live `&mut gpui::App` pointer on the UI thread.
+/// `app` must be null or a valid live `&mut gpui::App` pointer on the UI
+/// thread.
 pub unsafe fn flush_pending(app: *mut c_void) {
    if app.is_null() || !PENDING_APPLY.load(Ordering::Acquire) {
       return;
@@ -1405,7 +1438,14 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
       } else {
          let orig_grad = base.orig_gradient_tag;
          let orig_static = base.orig_static_colors_ptr;
-         make_restored_theme(hooks, &mut state, &base_raw, &colors, orig_grad, orig_static)
+         make_restored_theme(
+            hooks,
+            &mut state,
+            &base_raw,
+            &colors,
+            orig_grad,
+            orig_static,
+         )
       };
       refresh_palette_cache(hooks, &colors);
       state.flushed_radius_bits = radius_bits;
@@ -1497,7 +1537,8 @@ unsafe extern "C" fn pool_set_detour(index: usize, theme: *mut u8, app: *mut c_v
 /// Replaces the `ManaTheme` at `theme` with a copy carrying the active Sunbird
 /// colors, the way [`handle_set_global`] does for the global.
 fn patch_window_theme(hooks: &Hooks, theme: *mut u8) {
-   // SAFETY: `pool_set` takes an owned `hooks.size`-byte `ManaTheme` by pointer.
+   // SAFETY: `pool_set` takes an owned `hooks.size`-byte `ManaTheme` by
+   // pointer.
    let incoming = unsafe { std::slice::from_raw_parts(theme, hooks.size) };
    let Some(colors) = valid_theme_ref(hooks, incoming)
       .then(|| read_semantic_colors(hooks, incoming))
@@ -1714,14 +1755,15 @@ fn detect_mode(hooks: &Hooks, base_colors: &AlignedBuf) -> ThemeMode {
    let mut scratch = base_colors.clone();
    let read_lum = |table: &mut AlignedBuf, name: &str| -> Option<f32> {
       let ptr = lookup_token_mut(hooks.get_mut, table, name)?;
-      // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside `table`.
+      // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside
+      // `table`.
       Some(Color::from_rgba_u32(unsafe { ptr.read() }).relative_luminance())
    };
    let Some(bg_lum) = read_lum(&mut scratch, "background-base-low") else {
       return ThemeMode::Dark;
    };
-   let is_light = read_lum(&mut scratch, "text-default")
-      .map_or(bg_lum > 0.35, |text_lum| bg_lum > text_lum);
+   let is_light =
+      read_lum(&mut scratch, "text-default").map_or(bg_lum > 0.35, |text_lum| bg_lum > text_lum);
    if is_light {
       ThemeMode::Light
    } else {
@@ -1732,7 +1774,8 @@ fn detect_mode(hooks: &Hooks, base_colors: &AlignedBuf) -> ThemeMode {
 /// Builds a self-contained `BaseSnapshot` byte buffer from `incoming`:
 /// increments `ThemeRef` and `pre_filter` `Arc` strong counts when present,
 /// points `colors_ref` at `dummy_colors`, and clears `gradient_tag` to
-/// `gradient_none`. `pre_filter` is kept intact so clearing a theme restores it.
+/// `gradient_none`. `pre_filter` is kept intact so clearing a theme restores
+/// it.
 fn snapshot_base_raw(hooks: &Hooks, incoming: &[u8]) -> AlignedBuf {
    let mut raw = AlignedBuf::from_bytes(incoming);
    bump_theme_ref_arc(hooks, raw.as_bytes());
@@ -1810,8 +1853,8 @@ fn make_restored_theme(
 ) -> AlignedBuf {
    let mut restored = clone_base_raw(hooks, base_raw);
    bump_pre_filter_arc(hooks, restored.as_bytes());
-   let colors_ptr = orig_static_colors_ptr
-      .unwrap_or_else(|| publish_color_table(state, colors) as usize);
+   let colors_ptr =
+      orig_static_colors_ptr.unwrap_or_else(|| publish_color_table(state, colors) as usize);
    let bytes = restored.as_bytes_mut();
    write_u64(bytes, hooks.layout.colors_ref, 0);
    write_usize(bytes, hooks.layout.colors_ref + 8, colors_ptr);
@@ -1857,14 +1900,17 @@ fn build_active_colors(
    if (spec.shader || spec.image) && !crate::backdrop::drawn() {
       let lowest = lookup_token_mut(hooks.get_mut, &mut table, LOWEST_BACKGROUND)
          // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside `table`.
-         .map_or(Color::rgb(0, 0, 0), |ptr| Color::from_rgba_u32(unsafe { ptr.read() }));
+         .map_or(Color::rgb(0, 0, 0), |ptr| {
+            Color::from_rgba_u32(unsafe { ptr.read() })
+         });
       opaque = resolved.opaque(lowest);
       resolved = &opaque;
    }
    let mut hits = 0usize;
    for (name, color) in &resolved.tokens {
       if let Some(ptr) = lookup_token_mut(hooks.get_mut, &mut table, name) {
-         // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside `table`.
+         // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside
+         // `table`.
          unsafe { ptr.write(color.to_rgba_u32()) };
          hits += 1;
       }
@@ -1913,6 +1959,7 @@ mod tests {
       commit_generation,
       load_persisted,
       poll_watched_once,
+      publish_backdrop,
       publish_watch,
       quick_css,
       radius_scale,
@@ -1940,6 +1987,7 @@ mod tests {
          sync_radius_scale(None);
          next_gen
       };
+      publish_backdrop();
       publish_watch(gen_id, None);
    }
 
@@ -2050,14 +2098,11 @@ mod tests {
          ":root { --bg-primary: #10141e; --radius-scale: 1.2; }",
       )
       .expect("write base css");
-      save_config(
-         &tmp.join("themes.json"),
-         &ThemeConfig {
-            active:    Some("base.theme.css".to_owned()),
-            quick_css: String::new(),
-            settings:  std::collections::BTreeMap::new(),
-         },
-      )
+      save_config(&tmp.join("themes.json"), &ThemeConfig {
+         active:    Some("base.theme.css".to_owned()),
+         quick_css: String::new(),
+         settings:  std::collections::BTreeMap::new(),
+      })
       .expect("save initial config");
 
       load_persisted(&tmp);
