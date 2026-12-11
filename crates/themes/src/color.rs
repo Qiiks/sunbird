@@ -335,6 +335,16 @@ fn named_css_color(name: &str) -> Option<Color> {
 /// also picked directly, so they must parse as colors themselves.
 #[must_use]
 pub fn parse_css_color(raw: &str) -> Option<Color> {
+   parse_css_color_inner(raw, 0)
+}
+
+/// Maximum `color-mix` nesting accepted while parsing one value. Imported
+/// themes are untrusted input: without a budget, thousands of nested mixes
+/// inside the 1 MiB import cap exhaust the stack (each level also keeps a
+/// lowercase copy alive).
+const MAX_COLOR_NEST: usize = 8;
+
+fn parse_css_color_inner(raw: &str, depth: usize) -> Option<Color> {
    let lower = raw.trim().to_ascii_lowercase();
    if lower == "transparent" {
       return Some(Color::TRANSPARENT);
@@ -414,7 +424,7 @@ pub fn parse_css_color(raw: &str) -> Option<Color> {
       return parse_oklch(&lower);
    }
    if lower.starts_with("color-mix(") {
-      return color_mix_hsl(&lower);
+      return color_mix_hsl(&lower, depth);
    }
    None
 }
@@ -512,15 +522,20 @@ fn split_top_level_commas(text: &str) -> Vec<&str> {
 
 /// Evaluates `color-mix(in hsl, <color> [<pct>]?, <color> [<pct>]?)` with
 /// literal color operands. Other interpolation spaces are rejected.
-fn color_mix_hsl(text: &str) -> Option<Color> {
+fn color_mix_hsl(text: &str, depth: usize) -> Option<Color> {
+   if depth >= MAX_COLOR_NEST {
+      return None;
+   }
    let inner = &text[text.find('(')? + 1..text.rfind(')')?];
    let parts = split_top_level_commas(inner);
    if parts.len() != 3 || parts[0].trim() != "in hsl" {
       return None;
    }
-   let (first, first_pct) = color_mix_operand(parts[1])?;
-   let (second, second_pct) = color_mix_operand(parts[2])?;
-   if first_pct.is_some_and(|pct| pct < 0.0) || second_pct.is_some_and(|pct| pct < 0.0) {
+   let (first, first_pct) = color_mix_operand(parts[1], depth)?;
+   let (second, second_pct) = color_mix_operand(parts[2], depth)?;
+   if first_pct.is_some_and(|pct| !(0.0..=100.0).contains(&pct))
+      || second_pct.is_some_and(|pct| !(0.0..=100.0).contains(&pct))
+   {
       return None;
    }
    let (p1, p2) = match (first_pct, second_pct) {
@@ -537,30 +552,49 @@ fn color_mix_hsl(text: &str) -> Option<Color> {
    let w2 = p2 / sum;
    let c1 = first.to_hsla();
    let c2 = second.to_hsla();
-   let hue = if c1.s <= 1.0e-6 {
+   // Saturation and lightness interpolate alpha-premultiplied (CSS Color 4
+   // 13.5); hue does not, and exact 180-degree differences keep their sign
+   // (13.6.1 adjusts only differences strictly beyond 180).
+   let (s1, s2) = (c1.s * c1.a, c2.s * c2.a);
+   let (l1, l2) = (c1.l * c1.a, c2.l * c2.a);
+   let hue = if s1 <= 1.0e-6 {
       c2.h
-   } else if c2.s <= 1.0e-6 {
+   } else if s2 <= 1.0e-6 {
       c1.h
    } else {
-      let delta = (c2.h - c1.h + 0.5).rem_euclid(1.0) - 0.5;
+      let diff = c2.h - c1.h;
+      let delta = if diff > 0.5 {
+         diff - 1.0
+      } else if diff < -0.5 {
+         diff + 1.0
+      } else {
+         diff
+      };
       f32::mul_add(delta, w2, c1.h).rem_euclid(1.0)
    };
    let lerp = |a: f32, b: f32| (b - a).mul_add(w2, a);
+   let alpha = lerp(c1.a, c2.a);
+   let (sat, light) = if alpha > 1.0e-6 {
+      (lerp(s1, s2) / alpha, lerp(l1, l2) / alpha)
+   } else {
+      (0.0, 0.0)
+   };
    Some(Color::from_hsla(Hsla {
       h: hue,
-      s: lerp(c1.s, c2.s),
-      l: lerp(c1.l, c2.l),
-      a: clamp01(lerp(c1.a, c2.a) * alpha_mult),
+      s: clamp01(sat),
+      l: clamp01(light),
+      a: clamp01(alpha * alpha_mult),
    }))
 }
 
 /// One `color-mix` operand: a literal color and its optional percentage.
-fn color_mix_operand(part: &str) -> Option<(Color, Option<f32>)> {
+fn color_mix_operand(part: &str, depth: usize) -> Option<(Color, Option<f32>)> {
+   // A percentage suffix commits to that split: retrying the whole operand
+   // after a failed head re-evaluates nested mixes exponentially.
    if let Some((head, tail)) = part.rsplit_once(char::is_whitespace)
       && let Some((pct, "%")) = parse_number(tail.trim())
-      && let Some(color) = parse_css_color(head.trim())
    {
-      return Some((color, Some(pct)));
+      return parse_css_color_inner(head.trim(), depth + 1).map(|color| (color, Some(pct)));
    }
-   parse_css_color(part).map(|color| (color, None))
+   parse_css_color_inner(part, depth + 1).map(|color| (color, None))
 }
