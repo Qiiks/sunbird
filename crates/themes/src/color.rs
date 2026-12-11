@@ -557,9 +557,9 @@ fn color_mix_hsl(text: &str, depth: usize) -> Option<Color> {
    // (13.6.1 adjusts only differences strictly beyond 180).
    let (s1, s2) = (c1.s * c1.a, c2.s * c2.a);
    let (l1, l2) = (c1.l * c1.a, c2.l * c2.a);
-   let hue = if s1 <= 1.0e-6 {
+   let hue = if c1.s <= 1.0e-6 {
       c2.h
-   } else if s2 <= 1.0e-6 {
+   } else if c2.s <= 1.0e-6 {
       c1.h
    } else {
       let diff = c2.h - c1.h;
